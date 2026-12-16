@@ -135,28 +135,167 @@ export function assignRoles(byRole) {
 }
 
 export function compactRange(start, end) {
-  return `${compactClock(start)}–${compactClock(end)}`;
+  return `${formatClock(start)}–${formatClock(end)}`;
 }
 
-function compactClock(mins) {
-  const hour = Math.floor(mins / 60);
-  const minute = mins % 60;
-  return minute ? `${hour}.${String(minute).padStart(2, "0")}` : String(hour);
+function lineText(block) {
+  if (block.kind === "note") return `Note: ${block.label}`;
+  return `${compactRange(block.start, block.end)} ${block.label}`;
+}
+
+function formatClock(mins) {
+  const whole = Math.round(mins);
+  const hour = Math.floor(whole / 60);
+  const minute = whole % 60;
+  return `${hour}:${String(minute).padStart(2, "0")}`;
+}
+
+const FRACTION = { "¼": 1 / 4, "½": 1 / 2, "¾": 3 / 4 };
+
+function extractParenNotes(text) {
+  const source = String(text || "");
+  if (!/[¼½¾]/.test(source)) return { text: source.trim(), notes: [] };
+  const notes = [];
+  const cleaned = source.replace(/\s*\(([^)]*)\)/g, (full, inner) => {
+    if (/\bdone\b/i.test(inner)) {
+      notes.push(inner.trim());
+      return "";
+    }
+    return full;
+  });
+  return { text: cleaned.replace(/\s{2,}/g, " ").trim(), notes };
+}
+
+function isNoteClause(clause) {
+  return /before\s+\d{1,2}:\d{2}/i.test(clause) || /\bif any\b/i.test(clause) || /2nd-round/i.test(clause);
+}
+
+function parseClause(clause) {
+  return clause.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+    const match = part.match(/^(.*\S)\s+([¼½¾])$/);
+    if (!match) return { type: "bare", label: part };
+    return { type: "share", label: match[1].trim(), fraction: FRACTION[match[2]] };
+  });
+}
+
+export function expandActivity(start, end, raw) {
+  const source = String(raw || "").trim();
+  if (!source) return [];
+  if (/^break$/i.test(source)) return [{ start, end, label: "Break", kind: "break" }];
+  const { text, notes } = extractParenNotes(source);
+  const noteClauses = [];
+  const tokens = [];
+  for (const clause of text.split(";").map((item) => item.trim()).filter(Boolean)) {
+    if (isNoteClause(clause) && !/[¼½¾]/.test(clause)) {
+      noteClauses.push(clause);
+      continue;
+    }
+    const parsed = parseClause(clause);
+    if (parsed.some((token) => token.type === "share")) tokens.push(...parsed);
+    else tokens.push({ type: "bare", label: clause });
+  }
+  const shares = tokens.filter((token) => token.type === "share");
+  const items = [];
+  if (!shares.length) {
+    const label = tokens.map((token) => token.label).join("; ").trim();
+    if (label) items.push({ start, end, label, kind: "work" });
+  } else {
+    const total = end - start;
+    const sum = shares.reduce((totalShare, share) => totalShare + share.fraction, 0);
+    const scale = sum > 1.02 ? sum : 1;
+    const budget = sum > 1.02 ? total : Math.min(total, Math.round(total * Math.min(sum, 1)));
+    const minutes = shares.map((share, index) => (
+      index === shares.length - 1 ? 0 : Math.floor((total * share.fraction) / scale + 1e-9)
+    ));
+    const used = minutes.slice(0, -1).reduce((totalMinutes, value) => totalMinutes + value, 0);
+    minutes[minutes.length - 1] = Math.max(0, budget - used);
+    const leftover = total - budget;
+    const bare = tokens.filter((token) => token.type === "bare");
+    const attached = new Set();
+    let cursor = start;
+    if (bare.length && leftover > 0 && tokens[0].type === "bare") {
+      items.push({ start: cursor, end: cursor + leftover, label: bare.map((token) => token.label).join("; "), kind: "work" });
+      cursor += leftover;
+      bare.forEach((token) => attached.add(token));
+    }
+    shares.forEach((share, index) => {
+      let label = share.label;
+      if (Math.abs(sum - 1) < 0.02) {
+        const from = tokens.indexOf(share) + 1;
+        const next = shares[index + 1];
+        const to = next ? tokens.indexOf(next) : tokens.length;
+        const extra = tokens.slice(from, to).filter((token) => token.type === "bare");
+        if (extra.length) {
+          label = `${label}, ${extra.map((token) => token.label).join(", ")}`;
+          extra.forEach((token) => attached.add(token));
+        }
+      }
+      const span = minutes[index];
+      if (span > 0) items.push({ start: cursor, end: cursor + span, label, kind: "work" });
+      cursor += span;
+    });
+    const pendingBare = bare.filter((token) => !attached.has(token));
+    if (pendingBare.length && leftover > 0 && tokens[0].type !== "bare") {
+      items.push({
+        start: cursor,
+        end: cursor + leftover,
+        label: pendingBare.map((token) => token.label).join(", "),
+        kind: "work",
+      });
+      pendingBare.forEach((token) => attached.add(token));
+    }
+    for (const token of tokens) {
+      if (token.type === "bare" && !attached.has(token)) notes.push(token.label);
+    }
+  }
+  for (const note of [...notes, ...noteClauses]) {
+    const label = note.replace(/\s+/g, " ").trim();
+    if (label) items.push({ start: end - 0.001, end, label, kind: "note" });
+  }
+  return items;
+}
+
+function blockLines(start, end, text) {
+  return expandActivity(start, end, presentActivity(text));
+}
+
+function mergeRoleLines(lists) {
+  const work = lists.map((list) => list.filter((item) => item.kind !== "note"));
+  const bounds = new Set();
+  for (const list of work) {
+    for (const item of list) {
+      bounds.add(item.start);
+      bounds.add(item.end);
+    }
+  }
+  const points = [...bounds].sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const from = points[i];
+    const to = points[i + 1];
+    const labels = [];
+    for (const list of work) {
+      const hit = list.find((item) => item.start < to && item.end > from);
+      if (hit && !labels.includes(hit.label)) labels.push(hit.label);
+    }
+    if (!labels.length) continue;
+    out.push({ start: from, end: to, label: labels.join(" · "), kind: labels.every((label) => /^break$/i.test(label)) ? "break" : "work" });
+  }
+  const seen = new Set();
+  for (const list of lists) {
+    for (const item of list) {
+      if (item.kind !== "note" || seen.has(item.label)) continue;
+      seen.add(item.label);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 function presentActivity(text) {
   const value = String(text || "").trim();
   if (value === "Single") return "Single packlist";
   return value.replace(/^Single(?= until\b)/, "Single packlist");
-}
-
-function mergeLabels(texts) {
-  const unique = [];
-  for (const text of texts) {
-    const label = presentActivity(text);
-    if (label && !unique.includes(label)) unique.push(label);
-  }
-  return unique.join(" · ");
 }
 
 function overlaps(a, b) {
@@ -177,15 +316,17 @@ export function blocksForRoles(siteId, dayKey, roleSet) {
   const blocks = [];
   if (roleRows.length) {
     for (const row of roleRows) {
-      const label = mergeLabels(["c1", "c2", "pack"].filter((key) => roleSet.has(key)).map((key) => row[key]));
-      if (label) blocks.push({ start: row.start, end: row.end, label });
+      const texts = [...new Set(["c1", "c2", "pack"].filter((key) => roleSet.has(key)).map((key) => presentActivity(row[key])).filter(Boolean))];
+      if (!texts.length) continue;
+      if (texts.length === 1) blocks.push(...blockLines(row.start, row.end, texts[0]));
+      else blocks.push(...mergeRoleLines(texts.map((text) => blockLines(row.start, row.end, text))));
     }
     for (const row of siteRows) {
       if (roleRows.some((role) => overlaps(role, row))) continue;
-      blocks.push({ start: row.start, end: row.end, label: row.activity });
+      blocks.push(...blockLines(row.start, row.end, row.activity));
     }
   } else {
-    for (const row of siteRows) blocks.push({ start: row.start, end: row.end, label: row.activity });
+    for (const row of siteRows) blocks.push(...blockLines(row.start, row.end, row.activity));
   }
   blocks.sort((a, b) => a.start - b.start || a.end - b.end);
   return blocks;
@@ -195,14 +336,17 @@ export function courierSentence() {
   return "DHL pack by 9:00, collection 10:00. UPS pack by 11:00, collection 12:00. DPD pack by 13:00, collection 14:00. Amazon pack by 14:00, collection 15:00. Royal Mail pack by 14:30, collection 15:30. Evri pack by 14:45, collection 15:45.";
 }
 
+export function sitePlanText(siteId, dayKey) {
+  return siteBlocks(siteId, dayKey).flatMap((row) => blockLines(row.start, row.end, row.activity)).map(lineText).join(". ");
+}
+
 export function hoursPlan() {
   const days = [["sun", "Sunday"], ["mon", "Monday"], ["mid", "Tue to Fri"]];
   const sites = [["u3", "Unit 3"], ["f2", "F2&F3"]];
   const lines = [];
   for (const [id, siteLabel] of sites) {
     for (const [kind, dayLabel] of days) {
-      const text = siteBlocks(id, kind).map((row) => `${compactRange(row.start, row.end)} ${row.activity}`).join(". ");
-      lines.push({ label: `${siteLabel} ${dayLabel}`, text });
+      lines.push({ label: `${siteLabel} ${dayLabel}`, text: sitePlanText(id, kind) });
     }
   }
   return lines;

@@ -1,4 +1,4 @@
-import { assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, siteBlocks } from "./timetable.js";
+import { assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
 
 const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_FULL = {
@@ -374,12 +374,13 @@ export function dayTimeline(personName, week, dayKey) {
   const rows = [];
   for (const { site, blocks } of parts) {
     for (const block of blocks) {
+      const kind = block.kind === "note" ? "note" : block.kind === "break" || /^break$/i.test(block.label) ? "break" : "work";
       rows.push({
         start: block.start,
         end: block.end,
-        kind: /^break$/i.test(block.label) ? "break" : "work",
+        kind,
         label: multi ? `${site.label}: ${block.label}` : block.label,
-        when: compactRange(block.start, block.end),
+        when: kind === "note" ? "Note" : compactRange(block.start, block.end),
       });
     }
   }
@@ -401,7 +402,7 @@ export function morningGridNote(personName, lines, week, dayKey) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const text = blocksForRoles(id, dayKey, roles)
-      .map((block) => `${compactRange(block.start, block.end)} ${block.label}`)
+      .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
       .join("\n");
     if (!text) continue;
     notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
@@ -410,11 +411,11 @@ export function morningGridNote(personName, lines, week, dayKey) {
 }
 
 export function dayClockLines(dayKey) {
-  if (!siteBlocks("u3", dayKey).length) return [];
+  if (!sitePlanText("u3", dayKey)) return [];
   return [
     ...["u3", "f2"].map((id) => ({
       label: id === "u3" ? "Unit 3" : "F2&F3",
-      text: siteBlocks(id, dayKey).map((row) => `${compactRange(row.start, row.end)} ${row.activity}`).join(". ") + ".",
+      text: `${sitePlanText(id, dayKey)}.`,
     })),
     { label: "Couriers", text: courierSentence() },
   ];

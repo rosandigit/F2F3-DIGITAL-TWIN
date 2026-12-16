@@ -150,7 +150,7 @@ h2 { font-size: 1.45rem; line-height: 1.2; }
 .timeline { margin-top: 8px; }
 .timeline li {
   display: grid;
-  grid-template-columns: 6.4rem 1fr;
+  grid-template-columns: 7.8rem 1fr;
   gap: 8px;
   align-items: baseline;
   padding: 6px 0;
@@ -158,9 +158,10 @@ h2 { font-size: 1.45rem; line-height: 1.2; }
 }
 .timeline li:first-child { border-top: 0; padding-top: 2px; }
 .t-when, .t-what { font-weight: 800; }
-.t-when { color: #8a4b08; }
+.t-when { color: #8a4b08; white-space: nowrap; }
 .t-what { overflow-wrap: anywhere; }
-.timeline li.break .t-when, .timeline li.break .t-what { color: var(--muted); font-weight: 700; }
+.timeline li.break .t-when, .timeline li.break .t-what,
+.timeline li.note .t-when, .timeline li.note .t-what { color: var(--muted); font-weight: 700; }
 .cell-time { display: block; margin-top: 4px; color: #8a4b08; font-weight: 800; font-size: 0.78rem; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
 .grid-table td:has(.cell-time) { width: 200px; min-width: 200px; max-width: 200px; white-space: normal; }
 .card.holiday, .banner, .day-chip.holiday { background: var(--holiday-bg); }
