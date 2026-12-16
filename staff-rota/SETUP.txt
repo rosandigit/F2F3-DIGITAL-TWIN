@@ -1,0 +1,42 @@
+LEDSone Staff Rota — static folder
+
+Copy this folder into rosandigit/F2F3-DIGITAL-TWIN as staff-rota/
+(nothing else in that repo needs to change). GitHub Pages already
+serves the main branch root, so the permanent page is:
+
+https://rosandigit.github.io/F2F3-DIGITAL-TWIN/staff-rota/
+
+Open that address with the slash at the end. No login, no password.
+It works on a phone browser. Paths inside the page are relative.
+
+The sheet
+The page loads each week tab in the browser from
+spreadsheet 1a9DLFSRaPxNJX4zAzsWJGPXy_GbtC8Nge2qFqLJItsU
+(gviz CSV by tab name). Edits show after Refresh.
+Checked 16 Dec 2026: an anonymous request returned the CSV (HTTP 200),
+and the sheet allows https://rosandigit.github.io to read it.
+If a phone shows "Sheet not shared yet", set
+Share → Anyone with the link → Viewer.
+Until the sheet answers, the page uses the saved copy in snapshot.js
+(the 21 Dec 2026 and 28 Dec 2026 draft weeks).
+
+Issues
+Until ISSUES_SCRIPT_URL in config.js is filled in, Send stores the
+report in this phone's browser only. The page says
+"Kept on this phone only." Those reports stay on that phone.
+
+To store them on the Issues tab:
+1. Open the rota spreadsheet.
+2. Extensions → Apps Script.
+3. Paste issues-apps-script.js from this folder.
+4. Confirm a tab named Issues with the header row:
+   Timestamp (Sri Lanka), Name, Date, Site, Issue, Status.
+5. Deploy → New deployment → Web app.
+   Execute as: Me
+   Who has access: Anyone
+6. Copy the web app URL (it ends in /exec) into config.js:
+   export const ISSUES_SCRIPT_URL = "https://script.google.com/macros/s/..../exec";
+7. Commit config.js in the staff-rota folder and refresh the page.
+
+The page posts each new report as plain JSON. The script adds one row.
+Reports already saved only on a phone are not copied across.
