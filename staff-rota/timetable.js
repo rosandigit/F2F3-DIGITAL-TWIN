@@ -1,0 +1,209 @@
+// Site hour blocks and the morning role split from the SOP timetables.
+// Role rows exist for Unit 3 until 12:00. Other times, and all of F2&F3, use the site block.
+
+const HOURLY_CSV = "site,day_type,time,activity\r\nUnit 3,Sunday,7 – 8,Picking\r\nUnit 3,Sunday,8 – 8.30,Packlists (Single ∥ 2 to 4 → 5 to 15 → Except); then check hold orders\r\nUnit 3,Sunday,8.30 – 9,Aman\r\nUnit 3,Sunday,9 – 9.30,\"Aman ¾, DCV ¼\"\r\nUnit 3,Sunday,9.30 – 10,\"DCV ¾, Wayfair ¼\"\r\nUnit 3,Sunday,10 – 10.30,\"Wayfair ½, 1st class ½\"\r\nUnit 3,Sunday,10.30 – 11,1st class; UPS parcels (if any) before 11:00\r\nUnit 3,Sunday,11 – 11.30,Evri\r\nUnit 3,Sunday,11.30 – 12,\"Evri International ¾, DPD ¼; Pick 2nd-round DPD before break\"\r\nUnit 3,Sunday,12 – 12.30,Break\r\nUnit 3,Sunday,12.30 – 13,2nd Picking & DPD packing (done by 13:00); then 2nd Aman (done by 14:00)\r\nUnit 3,Sunday,13 – 14,2nd Packing packlists (Single → 2 to 4 → 5 to 15 → Except)\r\nUnit 3,Sunday,14 – 14.30,\"Packlists ½, DCV/Wayfair/1st class ¼, Evri International ¼\"\r\nUnit 3,Sunday,14.30 – 14.45,Evri International\r\nUnit 3,Sunday,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nUnit 3,Sunday,15 – 16,Box filling & tidying\r\nUnit 3,Monday,7 – 8,Picking\r\nUnit 3,Monday,8 – 9.30,Packlists (Single ∥ 2 to 4 → 5 to 15 → Except); then check hold orders\r\nUnit 3,Monday,9.30 – 10,\"Aman ½, DCV ½\"\r\nUnit 3,Monday,10 – 10.30,\"Wayfair ¾, 1st class ¼\"\r\nUnit 3,Monday,10.30 – 11,\"Evri ¾, 1st class ¼; UPS parcels (if any) before 11:00\"\r\nUnit 3,Monday,11 – 11.30,Evri International\r\nUnit 3,Monday,11.30 – 12,\"Evri International ½, DPD ½; Pick 2nd-round DPD before break\"\r\nUnit 3,Monday,12 – 12.30,Break\r\nUnit 3,Monday,12.30 – 13,\"2nd Picking & DPD packing (all rounds, done by 13:00)\"\r\nUnit 3,Monday,13 – 13.30,2nd Packing packlists (Single → 2 to 4 → 5 to 15 → Except)\r\nUnit 3,Monday,13.30 – 14,\"Packlists ½, Replacement, Aman ½ (Aman done ~13:58, by 14:00)\"\r\nUnit 3,Monday,14 – 14.30,\"DCV, Wayfair, 1st class, Evri, Evri International\"\r\nUnit 3,Monday,14.30 – 14.45,Lamp Shade\r\nUnit 3,Monday,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nUnit 3,Monday,15 – 16,Box filling & tidying\r\nUnit 3,Tue–Fri,7 – 8,Picking\r\nUnit 3,Tue–Fri,8 – 9.30,Packlists (Single ∥ 2 to 4 → 5 to 15 → Except); then check hold orders\r\nUnit 3,Tue–Fri,9.30 – 10,\"Packlists ½, Aman ¼, DCV ¼\"\r\nUnit 3,Tue–Fri,10 – 10.30,\"Wayfair ½, 1st class ¼, DCV ¼\"\r\nUnit 3,Tue–Fri,10.30 – 11,\"1st class ½, Evri ½; UPS parcels (if any) before 11:00\"\r\nUnit 3,Tue–Fri,11 – 11.30,Evri International\r\nUnit 3,Tue–Fri,11.30 – 12,\"DPD ¾, Evri International ¼; Pick 2nd-round DPD before break\"\r\nUnit 3,Tue–Fri,12 – 12.30,Break\r\nUnit 3,Tue–Fri,12.30 – 13,\"2nd Picking & DPD packing (all rounds, done by 13:00)\"\r\nUnit 3,Tue–Fri,13 – 13.30,2nd Packing packlists (Single → 2 to 4 → 5 to 15 → Except)\r\nUnit 3,Tue–Fri,13.30 – 14,\"Packlists ¼, Aman ¼, Replacement ½ (Aman before Replacement, done ~13:42, by 14:00)\"\r\nUnit 3,Tue–Fri,14 – 14.30,\"Replacement ¼, DCV, Wayfair, 1st class, Evri, Evri International\"\r\nUnit 3,Tue–Fri,14.30 – 14.45,\"Lamp Shade ¾, Evri International ¼\"\r\nUnit 3,Tue–Fri,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nUnit 3,Tue–Fri,15 – 16,Box filling & tidying\r\nF2&F3,Sunday,7 – 8,Picking\r\nF2&F3,Sunday,8 – 8.30,\"Aman ¾, DCV ¼\"\r\nF2&F3,Sunday,8.30 – 9,\"DCV ¼, Wayfair ¼, 1st class ¼, Evri ¼\"\r\nF2&F3,Sunday,9 – 9.30,\"Evri International ½, Evri ¼, DPD ¼\"\r\nF2&F3,Sunday,9.30 – 12,Lamp Shade & Others\r\nF2&F3,Sunday,12 – 12.30,Break\r\nF2&F3,Sunday,12.30 – 13,\"2nd Picking & 2nd Packing (Aman, done by 14:00)\"\r\nF2&F3,Sunday,13 – 14.45,Machine handling\r\nF2&F3,Sunday,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nF2&F3,Sunday,15 – 16,Box filling & tidying\r\nF2&F3,Monday,7 – 8,Picking\r\nF2&F3,Monday,8 – 8.30,\"Aman ¾, DCV ¼\"\r\nF2&F3,Monday,8.30 – 9,\"Wayfair ¾, DCV ¼\"\r\nF2&F3,Monday,9 – 9.30,\"Evri ½, 1st class ¼, Evri International ¼\"\r\nF2&F3,Monday,9.30 – 10,\"Evri International ½, DPD ¼, Lamp Shade & Others ¼\"\r\nF2&F3,Monday,10 – 12,Lamp Shade & Others\r\nF2&F3,Monday,12 – 12.30,Break\r\nF2&F3,Monday,12.30 – 13,\"2nd Picking & DPD packing (all rounds, done by 13:00); pick 2nd-round DPD before break\"\r\nF2&F3,Monday,13 – 13.30,\"Replacement ¼, Aman ½, DCV ¼ (Aman done ~13:21)\"\r\nF2&F3,Monday,13.30 – 14,\"DCV ¼, Wayfair ¼, 1st class ¼, Evri International ¼\"\r\nF2&F3,Monday,14 – 14.30,\"Lamp Shade ¾, Evri International ¼\"\r\nF2&F3,Monday,14.30 – 14.45,Lamp Shade\r\nF2&F3,Monday,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nF2&F3,Monday,15 – 16,Box filling & tidying\r\nF2&F3,Tue–Fri,8 – 9,Picking\r\nF2&F3,Tue–Fri,9 – 9.30,\"Aman ¾, DCV ¼\"\r\nF2&F3,Tue–Fri,9.30 – 10,\"Wayfair ½, DCV ¼, 1st class ¼\"\r\nF2&F3,Tue–Fri,10 – 10.30,\"Evri International ½, Evri ¼, DPD ¼; UPS parcels (if any) before 11:00\"\r\nF2&F3,Tue–Fri,10.30 – 12,Lamp Shade & Others\r\nF2&F3,Tue–Fri,12 – 12.30,Break\r\nF2&F3,Tue–Fri,12.30 – 13,\"2nd Picking & DPD packing (all rounds, done by 13:00); pick 2nd-round DPD before break\"\r\nF2&F3,Tue–Fri,13 – 13.30,\"Replacement ½, Aman ½ (Aman done ~13:31)\"\r\nF2&F3,Tue–Fri,13.30 – 14,\"DCV ½, Wayfair ¼, 1st class ¼, Evri ¼, Evri International ¼\"\r\nF2&F3,Tue–Fri,14 – 14.30,\"Lamp Shade ¾, Evri International ¼\"\r\nF2&F3,Tue–Fri,14.30 – 14.45,Lamp Shade\r\nF2&F3,Tue–Fri,14.45 – 15,\"Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders\"\r\nF2&F3,Tue–Fri,15 – 16,Box filling & tidying\r\n";
+const ROLE_CSV = "site,day_type,time,computer_1_main_pc,computer_2_person_2,packing_person_3\r\nUnit 3,Sunday,7 – 8,Picking,Picking,Picking\r\nUnit 3,Sunday,8 – 8.30,Print labels after each packlist is completed; prepare courier labels,2 to 4 → 5 to 15 → Except,Single\r\nUnit 3,Sunday,8.30 – 9,Aman; check hold orders after packlists,Help courier packing,Help courier packing\r\nUnit 3,Sunday,9 – 9.30,\"Aman ¾, DCV ¼\",Help courier packing,Help courier packing\r\nUnit 3,Sunday,9.30 – 10,\"DCV ¾, Wayfair ¼\",Help courier packing,Help courier packing\r\nUnit 3,Sunday,10 – 10.30,\"Wayfair ½, 1st class ½\",Help courier packing,Help courier packing\r\nUnit 3,Sunday,10.30 – 11,1st class; UPS parcels (if any) before 11:00,Help courier packing,Help courier packing\r\nUnit 3,Sunday,11 – 11.30,Evri,Help courier packing,Help courier packing\r\nUnit 3,Sunday,11.30 – 12,\"Evri International ¾, DPD ¼; pick 2nd-round DPD before break\",Help; pick 2nd-round DPD,Help; pick 2nd-round DPD\r\nUnit 3,Monday,7 – 8,Picking,Picking,Picking\r\nUnit 3,Monday,8 – 9,Print labels after each packlist is completed,2 to 4,Single\r\nUnit 3,Monday,9 – 9.30,Print labels after each packlist is completed,\"2 to 4 until ~9:04, then 5 to 15 → Except\",Single\r\nUnit 3,Monday,9.30 – 10,\"Check hold orders; Aman ½, DCV ½\",Help courier packing,Help courier packing\r\nUnit 3,Monday,10 – 10.30,\"Wayfair ¾, 1st class ¼\",Help courier packing,Help courier packing\r\nUnit 3,Monday,10.30 – 11,\"Evri ¾, 1st class ¼; UPS parcels (if any) before 11:00\",Help courier packing,Help courier packing\r\nUnit 3,Monday,11 – 11.30,Evri International,Help courier packing,Help courier packing\r\nUnit 3,Monday,11.30 – 12,\"Evri International ½, DPD ½; pick 2nd-round DPD before break\",Help; pick 2nd-round DPD,Help; pick 2nd-round DPD\r\nUnit 3,Tue–Fri,7 – 8,Picking,Picking,Picking\r\nUnit 3,Tue–Fri,8 – 9,Print labels after each packlist is completed,2 to 4,Single\r\nUnit 3,Tue–Fri,9 – 9.30,Print labels after each packlist is completed,\"2 to 4 until ~9:13, then 5 to 15\",Single until ~9:22\r\nUnit 3,Tue–Fri,9.30 – 10,\"Print labels; check hold orders after packlists (~9:42); Aman ¼, DCV ¼\",5 to 15 → Except until ~9:42; then help courier packing,Help courier packing\r\nUnit 3,Tue–Fri,10 – 10.30,\"Wayfair ½, 1st class ¼, DCV ¼\",Help courier packing,Help courier packing\r\nUnit 3,Tue–Fri,10.30 – 11,\"1st class ½, Evri ½; UPS parcels (if any) before 11:00\",Help courier packing,Help courier packing\r\nUnit 3,Tue–Fri,11 – 11.30,Evri International,Help courier packing,Help courier packing\r\nUnit 3,Tue–Fri,11.30 – 12,\"DPD ¾, Evri International ¼; pick 2nd-round DPD before break\",Help; pick 2nd-round DPD,Help; pick 2nd-round DPD\r\n";
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  const source = String(text || "").replace(/^\uFEFF/, "");
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (source[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else if (ch !== "\r") cell += ch;
+  }
+  if (cell.length || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((item) => item.some((value) => String(value).trim()));
+}
+
+function clockMinutes(token) {
+  const [hour, minute = "0"] = String(token).trim().split(".");
+  return Number(hour) * 60 + Number(minute);
+}
+
+function parseSpan(text) {
+  const [start, end] = String(text).split(/\s*[–-]\s*/);
+  return { start: clockMinutes(start), end: clockMinutes(end) };
+}
+
+function dayKind(dayKey) {
+  if (dayKey === "sun" || dayKey === "Sunday") return "sun";
+  if (dayKey === "mon" || dayKey === "Monday") return "mon";
+  if (dayKey === "mid" || dayKey === "Tue–Fri" || ["tue", "wed", "thu", "fri"].includes(dayKey)) return "mid";
+  return "";
+}
+
+function siteId(label) {
+  const text = String(label || "").toLowerCase();
+  if (text.includes("unit 3")) return "u3";
+  if (text.includes("f2")) return "f2";
+  return "";
+}
+
+function loadHourly() {
+  const [header, ...rows] = parseCsv(HOURLY_CSV);
+  const index = Object.fromEntries(header.map((name, i) => [name.trim(), i]));
+  const plan = { u3: { sun: [], mon: [], mid: [] }, f2: { sun: [], mon: [], mid: [] } };
+  for (const row of rows) {
+    const id = siteId(row[index.site]);
+    const kind = dayKind(row[index.day_type]);
+    if (!id || !kind) continue;
+    plan[id][kind].push({ ...parseSpan(row[index.time]), activity: row[index.activity].trim() });
+  }
+  return plan;
+}
+
+function loadRoles() {
+  const [header, ...rows] = parseCsv(ROLE_CSV);
+  const index = Object.fromEntries(header.map((name, i) => [name.trim(), i]));
+  const plan = { u3: { sun: [], mon: [], mid: [] }, f2: { sun: [], mon: [], mid: [] } };
+  for (const row of rows) {
+    const id = siteId(row[index.site]);
+    const kind = dayKind(row[index.day_type]);
+    if (!id || !kind) continue;
+    plan[id][kind].push({
+      ...parseSpan(row[index.time]),
+      c1: row[index.computer_1_main_pc].trim(),
+      c2: row[index.computer_2_person_2].trim(),
+      pack: row[index.packing_person_3].trim(),
+    });
+  }
+  return plan;
+}
+
+const HOURLY = loadHourly();
+const ROLES = loadRoles();
+
+const COVER = {
+  c1: ["c2", "pack"],
+  c2: ["pack", "c1"],
+  pack: ["c2", "c1"],
+};
+
+export function assignRoles(byRole) {
+  const order = ["c1", "c2", "pack"];
+  const people = [];
+  for (const key of order) {
+    for (const name of byRole?.[key] || []) {
+      if (name && !people.includes(name)) people.push(name);
+    }
+  }
+  const roles = new Map(people.map((name) => [name, new Set()]));
+  for (const key of order) {
+    for (const name of byRole?.[key] || []) roles.get(name).add(key);
+  }
+  for (const column of order) {
+    if ((byRole?.[column] || []).length || !people.length) continue;
+    const pref = COVER[column];
+    const ranked = [...people].sort((a, b) => {
+      const size = roles.get(a).size - roles.get(b).size;
+      if (size) return size;
+      const score = (name) => {
+        let best = 9;
+        for (const held of roles.get(name)) {
+          const at = pref.indexOf(held);
+          if (at >= 0 && at < best) best = at;
+        }
+        return best;
+      };
+      return score(a) - score(b);
+    });
+    roles.get(ranked[0]).add(column);
+  }
+  return roles;
+}
+
+export function compactRange(start, end) {
+  return `${compactClock(start)}–${compactClock(end)}`;
+}
+
+function compactClock(mins) {
+  const hour = Math.floor(mins / 60);
+  const minute = mins % 60;
+  return minute ? `${hour}.${String(minute).padStart(2, "0")}` : String(hour);
+}
+
+function presentActivity(text) {
+  const value = String(text || "").trim();
+  if (value === "Single") return "Single packlist";
+  return value.replace(/^Single(?= until\b)/, "Single packlist");
+}
+
+function mergeLabels(texts) {
+  const unique = [];
+  for (const text of texts) {
+    const label = presentActivity(text);
+    if (label && !unique.includes(label)) unique.push(label);
+  }
+  return unique.join(" · ");
+}
+
+function overlaps(a, b) {
+  return a.start < b.end && a.end > b.start;
+}
+
+export function siteBlocks(siteId, dayKey) {
+  const kind = dayKind(dayKey);
+  if (!kind || !HOURLY[siteId]) return [];
+  return HOURLY[siteId][kind];
+}
+
+export function blocksForRoles(siteId, dayKey, roleSet) {
+  const kind = dayKind(dayKey);
+  if (!kind || !roleSet || !roleSet.size) return [];
+  const siteRows = siteBlocks(siteId, kind);
+  const roleRows = ROLES[siteId]?.[kind] || [];
+  const blocks = [];
+  if (roleRows.length) {
+    for (const row of roleRows) {
+      const label = mergeLabels(["c1", "c2", "pack"].filter((key) => roleSet.has(key)).map((key) => row[key]));
+      if (label) blocks.push({ start: row.start, end: row.end, label });
+    }
+    for (const row of siteRows) {
+      if (roleRows.some((role) => overlaps(role, row))) continue;
+      blocks.push({ start: row.start, end: row.end, label: row.activity });
+    }
+  } else {
+    for (const row of siteRows) blocks.push({ start: row.start, end: row.end, label: row.activity });
+  }
+  blocks.sort((a, b) => a.start - b.start || a.end - b.end);
+  return blocks;
+}
+
+export function courierSentence() {
+  return "DHL pack by 9:00, collection 10:00. UPS pack by 11:00, collection 12:00. DPD pack by 13:00, collection 14:00. Amazon pack by 14:00, collection 15:00. Royal Mail pack by 14:30, collection 15:30. Evri pack by 14:45, collection 15:45.";
+}
+
+export function hoursPlan() {
+  const days = [["sun", "Sunday"], ["mon", "Monday"], ["mid", "Tue to Fri"]];
+  const sites = [["u3", "Unit 3"], ["f2", "F2&F3"]];
+  const lines = [];
+  for (const [id, siteLabel] of sites) {
+    for (const [kind, dayLabel] of days) {
+      const text = siteBlocks(id, kind).map((row) => `${compactRange(row.start, row.end)} ${row.activity}`).join(". ");
+      lines.push({ label: `${siteLabel} ${dayLabel}`, text });
+    }
+  }
+  return lines;
+}

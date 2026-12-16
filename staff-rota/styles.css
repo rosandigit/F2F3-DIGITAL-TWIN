@@ -150,7 +150,7 @@ h2 { font-size: 1.45rem; line-height: 1.2; }
 .timeline { margin-top: 8px; }
 .timeline li {
   display: grid;
-  grid-template-columns: 8.6rem 1fr;
+  grid-template-columns: 6.4rem 1fr;
   gap: 8px;
   align-items: baseline;
   padding: 6px 0;
@@ -159,9 +159,10 @@ h2 { font-size: 1.45rem; line-height: 1.2; }
 .timeline li:first-child { border-top: 0; padding-top: 2px; }
 .t-when, .t-what { font-weight: 800; }
 .t-when { color: #8a4b08; }
+.t-what { overflow-wrap: anywhere; }
 .timeline li.break .t-when, .timeline li.break .t-what { color: var(--muted); font-weight: 700; }
-.cell-time { display: block; margin-top: 4px; color: #8a4b08; font-weight: 800; font-size: 0.78rem; line-height: 1.3; }
-.grid-table td:has(.cell-time) { min-width: 148px; }
+.cell-time { display: block; margin-top: 4px; color: #8a4b08; font-weight: 800; font-size: 0.78rem; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+.grid-table td:has(.cell-time) { width: 200px; min-width: 200px; max-width: 200px; white-space: normal; }
 .card.holiday, .banner, .day-chip.holiday { background: var(--holiday-bg); }
 .card.today { outline: 3px solid var(--amber); }
 .when { font-weight: 800; font-size: 1.2rem; margin-bottom: 6px; }
@@ -265,7 +266,7 @@ details.hours-card { padding: 4px 14px; margin-bottom: 10px; }
 }
 .grid-switch button[aria-pressed="true"] { background: var(--navy); color: white; border-color: var(--navy); }
 .hours-list { display: grid; gap: 8px; margin-top: 8px; }
-.hours-list li { font-size: 1.02rem; }
+.hours-list li { font-size: 1.02rem; overflow-wrap: anywhere; }
 .hours-list span {
   display: inline-block;
   min-width: 11rem;

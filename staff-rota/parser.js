@@ -1,3 +1,5 @@
+import { assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, siteBlocks } from "./timetable.js";
+
 const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_FULL = {
   mon: "Monday",
@@ -319,32 +321,8 @@ export function daysWithSaturday(days, startIso) {
   return list;
 }
 
-export function staffHours(key) {
-  if (!["sun", "mon", "tue", "wed", "thu", "fri"].includes(key)) return null;
-  const longMorning = key === "sun" || key === "mon";
-  return {
-    morningPicking: longMorning ? "3h" : "2h",
-    morningPacking: longMorning ? "4h" : "3h",
-    holdOrders: "½h",
-    afternoonPicking: "2nd 2h · 3rd ½h · 4th ¼h",
-    afternoonPacking: "2nd 2h · 3rd ½h · 4th ¼h",
-  };
-}
-
-export function hourBadge(taskName, dayKey) {
-  const hours = staffHours(dayKey);
-  if (!hours) return "";
-  const name = String(taskName || "").toLowerCase();
-  const picking = /pick/.test(name);
-  const packing = /pack/.test(name);
-  if (!picking && !packing) return "";
-  const parts = [];
-  if (picking) parts.push(`Pick ${hours.morningPicking}`);
-  if (packing) parts.push(`Pack ${hours.morningPacking}`);
-  return parts.join(" · ");
-}
-
 const MORNING_TASKS = new Set(["computer 1", "computer 2", "packing"]);
+const ROLE_KEYS = { "computer 1": "c1", "computer 2": "c2", packing: "pack" };
 
 export function morningCrewNames(week, siteId, dayKey) {
   if (wholeDayHoliday(week, dayKey)) return [];
@@ -362,220 +340,88 @@ export function morningCrewNames(week, siteId, dayKey) {
   return names;
 }
 
-export function dayTimetable(siteId, dayKey) {
-  if (!["sun", "mon", "tue", "wed", "thu", "fri"].includes(dayKey)) return null;
-  const longMorning = dayKey === "sun" || dayKey === "mon";
-  const morningPick = longMorning ? 180 : 120;
-  const morningPack = longMorning ? 240 : 180;
-  const second = dayKey === "sun" ? 12 * 60 : dayKey === "mon" ? 12 * 60 + 30 : 12 * 60 + 45;
-  const finish = 15 * 60;
-  if (siteId === "u3") {
-    return {
-      label: "Unit 3",
-      first: 7 * 60,
-      hold: 11 * 60 + 30,
-      second,
-      third: dayKey === "sun" ? null : dayKey === "mon" ? 13 * 60 + 45 : 14 * 60,
-      fourth: dayKey === "sun" ? null : dayKey === "mon" ? 14 * 60 + 25 : 14 * 60 + 35,
-      afternoonHold: dayKey === "sun" ? 14 * 60 + 30 : dayKey === "mon" ? 14 * 60 + 45 : 14 * 60 + 50,
-      finish,
-      morningPick,
-      morningPack,
-    };
-  }
-  if (siteId === "f2") {
-    return {
-      label: "F2&F3",
-      first: longMorning ? 7 * 60 : 8 * 60,
-      hold: null,
-      second,
-      third: dayKey === "sun" ? null : dayKey === "mon" ? 14 * 60 : 14 * 60 + 15,
-      fourth: dayKey === "sun" ? null : dayKey === "mon" ? 14 * 60 + 35 : 14 * 60 + 45,
-      afternoonHold: null,
-      finish,
-      morningPick,
-      morningPack,
-    };
-  }
-  return null;
-}
-
-export function shiftPlan(siteId, dayKey, peopleCount) {
-  const table = dayTimetable(siteId, dayKey);
-  if (!table || !peopleCount || peopleCount < 1) return [];
-  const specs = [
-    { kind: "morning", start: table.first, pick: table.morningPick, pack: table.morningPack },
-    { kind: "2nd", start: table.second, pick: 60, pack: 60 },
-    { kind: "3rd", start: table.third, pick: 15, pack: 15 },
-    { kind: "4th", start: table.fourth, pick: 7.5, pack: 7.5 },
-  ].filter((item) => item.start != null);
-  const plan = [];
-  for (let i = 0; i < specs.length; i++) {
-    const spec = specs[i];
-    const deadline = specs[i + 1]?.start ?? table.finish;
-    const pickMins = fitMinutes(spec.start, spec.pick / peopleCount, deadline);
-    const packStart = spec.start + pickMins;
-    const packMins = fitMinutes(packStart, spec.pack / peopleCount, deadline);
-    if (!pickMins && !packMins) continue;
-    plan.push({
-      kind: spec.kind,
-      pickStart: spec.start,
-      pickEnd: spec.start + pickMins,
-      packStart,
-      packEnd: packStart + packMins,
-    });
-  }
-  return plan;
-}
-
-export function describeShift(siteId, dayKey, peopleCount) {
-  return formatShiftList(shiftPlan(siteId, dayKey, peopleCount));
-}
-
-export function pickPackLines(personName, week, dayKey) {
-  if (wholeDayHoliday(week, dayKey)) return [];
-  const hits = [];
-  for (const site of week?.sites || []) {
-    const crew = morningCrewNames(week, site.id, dayKey);
-    if (!crew.includes(personName)) continue;
-    const text = describeShift(site.id, dayKey, crew.length);
-    if (text) hits.push({ label: site.label, text });
-  }
-  if (hits.length === 1) return [hits[0].text];
-  return hits.map((hit) => `${hit.label}: ${hit.text}`);
-}
-
-const BREAK_START = 12 * 60;
-const BREAK_END = 12 * 60 + 30;
-
-export function dayTimeline(personName, week, dayKey, { includeBreak = false } = {}) {
-  if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return [];
-  const bySite = [];
-  for (const site of week?.sites || []) {
-    const crew = morningCrewNames(week, site.id, dayKey);
-    if (!crew.includes(personName)) continue;
-    const plan = shiftPlan(site.id, dayKey, crew.length);
-    if (plan.length) bySite.push({ site, plan });
-  }
-  const multi = bySite.length > 1;
-  const blocks = [];
-  for (const { site, plan } of bySite) {
-    for (const item of plan) {
-      if (item.pickEnd > item.pickStart) {
-        blocks.push(block(item.pickStart, item.pickEnd, item.kind, "pick", site.label, multi));
-      }
-      if (item.packEnd > item.packStart) {
-        blocks.push(block(item.packStart, item.packEnd, item.kind, "pack", site.label, multi));
-      }
+function crewByRole(week, siteId, dayKey) {
+  const grouped = { c1: [], c2: [], pack: [] };
+  const site = (week?.sites || []).find((item) => item.id === siteId);
+  if (!site || wholeDayHoliday(week, dayKey)) return grouped;
+  for (const task of site.tasks) {
+    const key = ROLE_KEYS[String(task.task || "").trim().toLowerCase()];
+    if (!key) continue;
+    const day = task.days.find((item) => item.key === dayKey);
+    if (!day || day.holiday || day.off || day.leave) continue;
+    for (const name of day.names || []) {
+      if (name && !grouped[key].includes(name)) grouped[key].push(name);
     }
   }
-  const breakOverlaps = blocks.some((item) => item.start < BREAK_END && item.end > BREAK_START);
-  if ((blocks.length || includeBreak) && !breakOverlaps) {
-    blocks.push(block(BREAK_START, BREAK_END, "break", "break", "", false));
-  }
-  blocks.sort((a, b) => a.start - b.start || a.end - b.end);
-  return blocks;
+  return grouped;
 }
 
-function block(start, end, kind, part, siteLabel, multi) {
-  const action = part === "pick" ? "Pick" : part === "pack" ? "Pack" : "Break";
-  const text = kind === "morning" || kind === "break" ? action : `${kind} ${action.toLowerCase()}`;
-  return {
-    start,
-    end,
-    kind: kind === "break" ? "break" : part,
-    label: multi ? `${siteLabel} ${text}` : text,
-    when: rangeLabel(start, end),
-  };
+function personBlocks(personName, week, dayKey) {
+  if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return [];
+  const parts = [];
+  for (const site of week?.sites || []) {
+    const roles = assignRoles(crewByRole(week, site.id, dayKey)).get(personName);
+    if (!roles || !roles.size) continue;
+    const blocks = blocksForRoles(site.id, dayKey, roles);
+    if (blocks.length) parts.push({ site, blocks });
+  }
+  return parts;
+}
+
+export function dayTimeline(personName, week, dayKey) {
+  const parts = personBlocks(personName, week, dayKey);
+  const multi = parts.length > 1;
+  const rows = [];
+  for (const { site, blocks } of parts) {
+    for (const block of blocks) {
+      rows.push({
+        start: block.start,
+        end: block.end,
+        kind: /^break$/i.test(block.label) ? "break" : "work",
+        label: multi ? `${site.label}: ${block.label}` : block.label,
+        when: compactRange(block.start, block.end),
+      });
+    }
+  }
+  rows.sort((a, b) => a.start - b.start || a.end - b.end);
+  return rows;
 }
 
 export function morningGridNote(personName, lines, week, dayKey) {
-  if (wholeDayHoliday(week, dayKey)) return "";
+  if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const siteIds = [];
   for (const line of lines || []) {
     const item = taskLine(line);
     if (!MORNING_TASKS.has(item.text.trim().toLowerCase())) continue;
-    const siteId = siteIdFromLabel(item.sites);
-    if (siteId && !siteIds.includes(siteId)) siteIds.push(siteId);
+    const id = siteIdFromLabel(item.sites);
+    if (id && !siteIds.includes(id)) siteIds.push(id);
   }
   const notes = [];
-  for (const siteId of siteIds) {
-    const crew = morningCrewNames(week, siteId, dayKey);
-    if (!crew.includes(personName)) continue;
-    const morning = shiftPlan(siteId, dayKey, crew.length).find((item) => item.kind === "morning");
-    const text = formatMorning(morning);
+  for (const id of siteIds) {
+    const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
+    if (!roles || !roles.size) continue;
+    const text = blocksForRoles(id, dayKey, roles)
+      .map((block) => `${compactRange(block.start, block.end)} ${block.label}`)
+      .join("\n");
     if (!text) continue;
-    notes.push(siteIds.length > 1 ? `${siteId === "u3" ? "Unit 3" : "F2&F3"}: ${text}` : text);
+    notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
   }
   return notes.join("\n");
 }
 
 export function dayClockLines(dayKey) {
-  const lines = [];
-  for (const siteId of ["u3", "f2"]) {
-    const table = dayTimetable(siteId, dayKey);
-    if (!table) continue;
-    const parts = [`1st pick ${clockLabel(table.first)}`];
-    if (table.hold != null) parts.push(`Hold ${clockLabel(table.hold)}`);
-    if (table.second != null) parts.push(`2nd ${clockLabel(table.second)}`);
-    if (table.third != null) parts.push(`3rd ${clockLabel(table.third)}`);
-    if (table.fourth != null) parts.push(`4th ${clockLabel(table.fourth)}`);
-    if (table.afternoonHold != null) parts.push(`Afternoon hold ${clockLabel(table.afternoonHold)}`);
-    parts.push("Finish 3:00 PM");
-    lines.push({ label: table.label, text: `${parts.join(". ")}.` });
-  }
-  return lines;
+  if (!siteBlocks("u3", dayKey).length) return [];
+  return [
+    ...["u3", "f2"].map((id) => ({
+      label: id === "u3" ? "Unit 3" : "F2&F3",
+      text: siteBlocks(id, dayKey).map((row) => `${compactRange(row.start, row.end)} ${row.activity}`).join(". ") + ".",
+    })),
+    { label: "Couriers", text: courierSentence() },
+  ];
 }
 
-function fitMinutes(start, want, deadline) {
-  const rounded = round5(want);
-  const room = deadline - start;
-  if (rounded <= 0 || room <= 0) return 0;
-  return Math.min(rounded, room);
-}
-
-function round5(mins) {
-  if (!Number.isFinite(mins) || mins <= 0) return 0;
-  return Math.round(mins / 5) * 5;
-}
-
-function formatShiftList(plan) {
-  const bits = [];
-  for (const item of plan) {
-    if (item.kind === "morning") {
-      const morning = formatMorning(item);
-      if (morning) bits.push(morning.replaceAll(" · ", ", "));
-      continue;
-    }
-    const start = item.pickEnd > item.pickStart ? item.pickStart : item.packStart;
-    const end = item.packEnd > item.packStart ? item.packEnd : item.pickEnd;
-    if (end > start) bits.push(`${item.kind} ${rangeLabel(start, end)}`);
-  }
-  return bits.join(", ");
-}
-
-function formatMorning(item) {
-  if (!item) return "";
-  const bits = [];
-  if (item.pickEnd > item.pickStart) bits.push(`Pick ${rangeLabel(item.pickStart, item.pickEnd)}`);
-  if (item.packEnd > item.packStart) bits.push(`Pack ${rangeLabel(item.packStart, item.packEnd)}`);
-  return bits.join(" · ");
-}
-
-function rangeLabel(start, end) {
-  const suffix = end >= 13 * 60 ? " PM" : "";
-  return `${clock(start)}–${clock(end)}${suffix}`;
-}
-
-function clock(mins) {
-  const h24 = Math.floor(mins / 60);
-  const m = mins % 60;
-  const h = h24 === 0 ? 12 : h24 > 12 ? h24 - 12 : h24;
-  return `${h}:${String(m).padStart(2, "0")}`;
-}
-
-function clockLabel(mins) {
-  return mins >= 13 * 60 ? `${clock(mins)} PM` : clock(mins);
+export function workingHoursPlan() {
+  return hoursPlan();
 }
 
 function siteIdFromLabel(sites) {

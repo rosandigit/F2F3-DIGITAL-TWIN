@@ -11,6 +11,7 @@ import {
   formatSites,
   londonTodayIso,
   morningGridNote,
+  workingHoursPlan,
   parseCsv,
   parseWeek,
   personDayKind,
@@ -436,7 +437,7 @@ function dayCard(day, offKeys, today, week, personName) {
   const todayClass = day.iso === today ? " today" : "";
   const timeline = kind === "holiday" || kind === "off" || kind === "leave"
     ? []
-    : dayTimeline(personName, week, day.key, { includeBreak: kind === "tasks" });
+    : dayTimeline(personName, week, day.key);
   const times = timelineHtml(timeline);
   let body = "";
   if (kind === "holiday") body = `<p class="state">Holiday — LEDSone off</p>`;
@@ -501,13 +502,11 @@ function siteBlock(site, key, week) {
 function dayHoursNote(key) {
   const lines = dayClockLines(key);
   if (!lines.length) return "";
-  const longMorning = key === "sun" || key === "mon";
-  const rounds = `<li><span>Shared</span> Morning pick ${longMorning ? "3h" : "2h"}, pack ${longMorning ? "4h" : "3h"}. 2nd round 2h, 3rd ½h, 4th ¼h, half pick and half pack.</li>`;
   return `<details class="hours-card">
     <summary>Working hours</summary>
     <ul class="hours-list">
+      <li><span>Who</span> Computer 1, Computer 2 and Packing only. Break 12:00–12:30. 2nd round at 12:30. Picking and packing finished by 15:00. Box filling 15:00–16:00.</li>
       ${lines.map((line) => `<li><span>${esc(line.label)}</span> ${esc(line.text)}</li>`).join("")}
-      ${rounds}
     </ul>
   </details>`;
 }
@@ -539,16 +538,15 @@ function gridButton(grid, label) {
 }
 
 function hoursCard() {
+  const plans = workingHoursPlan().map((line) => `<li><span>${esc(line.label)}</span> ${esc(line.text)}</li>`).join("");
   return `<details class="hours-card"${state.hoursOpen ? " open" : ""}>
     <summary>Working hours</summary>
-    <p class="hint">Finish by 3:00 PM. Not on Saturday. Not on a holiday.</p>
     <ul class="hours-list">
-      <li><span>Who</span> Computer 1, Computer 2 and Packing share the hours. A person in more than one of those rows counts once.</li>
-      <li><span>Morning pick</span> Sun and Mon 3h. Tue to Fri 2h. Starts at 1st pick.</li>
-      <li><span>Morning pack</span> Sun and Mon 4h. Tue to Fri 3h. Starts when picking ends.</li>
-      <li><span>Later rounds</span> 2nd 2h, 3rd ½h, 4th ¼h. Half picking, half packing. Each round starts at its clock time.</li>
-      <li><span>Unit 3</span> 1st pick 7:00. Hold orders 11:30. 2nd Sun 12:00, Mon 12:30, Tue to Fri 12:45. 3rd Mon 1:45 PM, Tue to Fri 2:00 PM. 4th Mon 2:25 PM, Tue to Fri 2:35 PM. Afternoon hold Sun 2:30 PM, Mon 2:45 PM, Tue to Fri 2:50 PM.</li>
-      <li><span>F2&amp;F3</span> 1st pick Sun and Mon 7:00, Tue to Fri 8:00. No hold orders. 2nd Sun 12:00, Mon 12:30, Tue to Fri 12:45. 3rd Mon 2:00 PM, Tue to Fri 2:15 PM. 4th Mon 2:35 PM, Tue to Fri 2:45 PM.</li>
+      <li><span>Who</span> Computer 1 is the main PC: labels and couriers. Computer 2 does packlists 2 to 4, then 5 to 15, then Except. Packing does the Single packlist. F2&amp;F3 uses the same site plan for all three rows.</li>
+      <li><span>How many people</span> Two of those rows for one person are merged. Several people on one row share that row. An empty row goes to the closest person: Single to Computer 2, the 2 to 4 packlists to Packing, the main PC to Computer 2.</li>
+      <li><span>Every working day</span> Break 12:00–12:30. 2nd round at 12:30. Picking and packing finished by 15:00. 15:00–16:00 box filling and tidying. Not on Saturday. Not on a holiday.</li>
+      <li><span>Couriers</span> DHL pack by 9:00, collection 10:00. UPS pack by 11:00, collection 12:00. DPD pack by 13:00, collection 14:00. Amazon pack by 14:00, collection 15:00. Royal Mail pack by 14:30, collection 15:30. Evri pack by 14:45, collection 15:45.</li>
+      ${plans}
     </ul>
   </details>`;
 }
