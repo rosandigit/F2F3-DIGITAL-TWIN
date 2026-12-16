@@ -336,8 +336,37 @@ export function courierSentence() {
   return "DHL pack by 9:00, collection 10:00. UPS pack by 11:00, collection 12:00. DPD pack by 13:00, collection 14:00. Amazon pack by 14:00, collection 15:00. Royal Mail pack by 14:30, collection 15:30. Evri pack by 14:45, collection 15:45.";
 }
 
-export function sitePlanText(siteId, dayKey) {
-  return siteBlocks(siteId, dayKey).flatMap((row) => blockLines(row.start, row.end, row.activity)).map(lineText).join(". ");
+const HALF_SECOND = 11 * 60 + 30;
+
+export function applyHalfDay(blocks) {
+  const kept = [];
+  for (const block of blocks) {
+    if (block.kind === "break" || /^break$/i.test(block.label)) continue;
+    if (block.kind === "note") {
+      if (block.end <= HALF_SECOND + 0.02) kept.push(block);
+      continue;
+    }
+    if (block.start >= HALF_SECOND) continue;
+    if (block.end <= HALF_SECOND) kept.push(block);
+    else kept.push({ ...block, end: HALF_SECOND });
+  }
+  kept.push(
+    { start: HALF_SECOND, end: 12 * 60, label: "2nd picking, DPD first", kind: "work" },
+    { start: 12 * 60, end: 12 * 60 + 30, label: "Finish picking and packing", kind: "work" },
+    {
+      start: 12 * 60 + 30,
+      end: 13 * 60,
+      label: "Royal Mail manifest, DPD/Prime/Royal Mail counting, check hold orders, quick tidy",
+      kind: "work",
+    },
+  );
+  kept.sort((a, b) => a.start - b.start || a.end - b.end);
+  return kept;
+}
+
+export function sitePlanText(siteId, dayKey, { half = false } = {}) {
+  const blocks = siteBlocks(siteId, dayKey).flatMap((row) => blockLines(row.start, row.end, row.activity));
+  return (half ? applyHalfDay(blocks) : blocks).map(lineText).join(". ");
 }
 
 export function hoursPlan() {

@@ -1,4 +1,4 @@
-import { assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
+import { applyHalfDay, assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
 
 const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_FULL = {
@@ -356,14 +356,25 @@ function crewByRole(week, siteId, dayKey) {
   return grouped;
 }
 
+export function isHalfDay(iso) {
+  return iso === "2026-12-24" || iso === "2026-12-31";
+}
+
+export function dayIso(week, dayKey) {
+  if (!week?.startIso || !DAY_ORDER.includes(dayKey)) return "";
+  return shiftIso(week.startIso, DAY_ORDER.indexOf(dayKey));
+}
+
 function personBlocks(personName, week, dayKey) {
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return [];
+  const half = isHalfDay(dayIso(week, dayKey));
   const parts = [];
   for (const site of week?.sites || []) {
     const roles = assignRoles(crewByRole(week, site.id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(site.id, dayKey, roles);
-    if (blocks.length) parts.push({ site, blocks });
+    const timed = half ? applyHalfDay(blocks) : blocks;
+    if (timed.length) parts.push({ site, blocks: timed });
   }
   return parts;
 }
@@ -390,6 +401,7 @@ export function dayTimeline(personName, week, dayKey) {
 
 export function morningGridNote(personName, lines, week, dayKey) {
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
+  const half = isHalfDay(dayIso(week, dayKey));
   const siteIds = [];
   for (const line of lines || []) {
     const item = taskLine(line);
@@ -401,7 +413,8 @@ export function morningGridNote(personName, lines, week, dayKey) {
   for (const id of siteIds) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
-    const text = blocksForRoles(id, dayKey, roles)
+    const blocks = blocksForRoles(id, dayKey, roles);
+    const text = (half ? applyHalfDay(blocks) : blocks)
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
       .join("\n");
     if (!text) continue;
@@ -410,15 +423,22 @@ export function morningGridNote(personName, lines, week, dayKey) {
   return notes.join("\n");
 }
 
-export function dayClockLines(dayKey) {
+export function dayClockLines(dayKey, iso = "") {
+  const half = isHalfDay(iso);
   if (!sitePlanText("u3", dayKey)) return [];
-  return [
-    ...["u3", "f2"].map((id) => ({
-      label: id === "u3" ? "Unit 3" : "F2&F3",
-      text: `${sitePlanText(id, dayKey)}.`,
-    })),
-    { label: "Couriers", text: courierSentence() },
-  ];
+  const lines = ["u3", "f2"].map((id) => ({
+    label: id === "u3" ? "Unit 3" : "F2&F3",
+    text: `${sitePlanText(id, dayKey, { half })}.`,
+  }));
+  if (half) {
+    lines.push({
+      label: "Half day",
+      text: "Finish at 13:00. No 12:00 break. 2nd picking 11:30–12:00, DPD first. Picking and packing done by 12:30.",
+    });
+    return lines;
+  }
+  lines.push({ label: "Couriers", text: courierSentence() });
+  return lines;
 }
 
 export function workingHoursPlan() {
@@ -517,9 +537,10 @@ function sectionKind(value) {
 }
 
 function parseDayHeader(value) {
-  const match = String(value || "").trim().match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+(\d{1,2})(?:\s+[A-Za-z]+)?/i);
+  const header = String(value || "").trim();
+  const match = header.match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+(\d{1,2})\b/i);
   if (!match) return null;
-  return { key: match[1].slice(0, 3).toLowerCase(), header: String(value).trim() };
+  return { key: match[1].slice(0, 3).toLowerCase(), header };
 }
 
 function withIso(day, range) {

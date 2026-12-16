@@ -9,6 +9,7 @@ import {
   dayClockLines,
   dayTimeline,
   formatSites,
+  isHalfDay,
   londonTodayIso,
   morningGridNote,
   workingHoursPlan,
@@ -447,7 +448,10 @@ function dayCard(day, offKeys, today, week, personName) {
   else if (kind === "empty") body = times;
   else body = `<ul class="lines">${day.lines.map((line) => lineItem(line)).join("")}</ul>${times}`;
   const todayMark = day.iso === today ? `<span class="today-mark">Today</span>` : "";
-  return `<article class="card ${kind}${todayClass}"><p class="when">${esc(day.label)} ${todayMark}</p>${body}</article>`;
+  const half = isHalfDay(day.iso) && kind !== "holiday" && kind !== "off" && kind !== "leave"
+    ? `<p class="half-badge">Half day – finish 1 PM</p>`
+    : "";
+  return `<article class="card ${kind}${todayClass}"><p class="when">${esc(day.label)} ${todayMark}</p>${half}${body}</article>`;
 }
 
 function timelineHtml(rows) {
@@ -470,17 +474,20 @@ function dayView(week) {
   const chips = days
     .map((day) => dayChip(day, selected.key, week))
     .join("");
+  const half = isHalfDay(selected.iso) && !holiday ? `<p class="half-badge">Half day – finish 1 PM</p>` : "";
   const sites = holiday
     ? `<section class="banner"><h3>${esc(selected.label)}</h3><p>Holiday — LEDSone off</p></section>`
-    : `<h3 class="day-title">${esc(selected.label)}</h3>${dayHoursNote(selected.key)}${`<div class="day-layout">${week.sites.map((site) => siteBlock(site, selected.key, week)).join("")}</div>`}`;
+    : `<h3 class="day-title">${esc(selected.label)}</h3>${half}${dayHoursNote(selected)}${`<div class="day-layout">${week.sites.map((site) => siteBlock(site, selected.key, week)).join("")}</div>`}`;
   return `<section class="day-view"><div class="day-chips">${chips}</div>${sites}</section>`;
 }
 
 function dayChip(day, selectedKey, week) {
   const holiday = wholeDayHoliday(week, day.key);
+  const half = isHalfDay(day.iso) && !holiday;
   const pressed = day.key === selectedKey;
-  const mark = holiday ? `<small>Holiday</small>` : "";
-  return `<button type="button" class="day-chip${holiday ? " holiday" : ""}" data-action="day" data-day="${day.key}" aria-pressed="${pressed}">${esc(day.shortLabel)}${mark}</button>`;
+  const mark = holiday ? `<small>Holiday</small>` : half ? `<small>Half day</small>` : "";
+  const tone = holiday ? " holiday" : half ? " half" : "";
+  return `<button type="button" class="day-chip${tone}" data-action="day" data-day="${day.key}" aria-pressed="${pressed}">${esc(day.shortLabel)}${mark}</button>`;
 }
 
 function siteBlock(site, key, week) {
@@ -499,13 +506,16 @@ function siteBlock(site, key, week) {
   return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${body}</section>`;
 }
 
-function dayHoursNote(key) {
-  const lines = dayClockLines(key);
+function dayHoursNote(day) {
+  const lines = dayClockLines(day.key, day.iso);
   if (!lines.length) return "";
+  const who = isHalfDay(day.iso)
+    ? "Computer 1, Computer 2 and Packing only. Half day – finish 1 PM. No 12:00 break. 2nd picking 11:30–12:00, DPD first. Picking and packing done by 12:30. Then manifest, counting, hold orders and a quick tidy."
+    : "Computer 1, Computer 2 and Packing only. Break 12:00–12:30. 2nd round at 12:30. Picking and packing finished by 15:00. Box filling 15:00–16:00.";
   return `<details class="hours-card">
     <summary>Working hours</summary>
     <ul class="hours-list">
-      <li><span>Who</span> Computer 1, Computer 2 and Packing only. Break 12:00–12:30. 2nd round at 12:30. Picking and packing finished by 15:00. Box filling 15:00–16:00.</li>
+      <li><span>Who</span> ${who}</li>
       ${lines.map((line) => `<li><span>${esc(line.label)}</span> ${esc(line.text)}</li>`).join("")}
     </ul>
   </details>`;
@@ -545,6 +555,7 @@ function hoursCard() {
       <li><span>Who</span> Computer 1 is the main PC: labels and couriers. Computer 2 does packlists 2 to 4, then 5 to 15, then Except. Packing does the Single packlist. F2&amp;F3 uses the same site plan for all three rows.</li>
       <li><span>How many people</span> Two of those rows for one person are merged. Several people on one row share that row. An empty row goes to the closest person: Single to Computer 2, the 2 to 4 packlists to Packing, the main PC to Computer 2.</li>
       <li><span>Every working day</span> Break 12:00–12:30. 2nd round at 12:30. Picking and packing finished by 15:00. 15:00–16:00 box filling and tidying. Not on Saturday. Not on a holiday.</li>
+      <li><span>Half days</span> Thu 24 Dec and Thu 31 Dec finish at 1 PM. No 12:00 break. The morning picking, packlists and couriers keep their usual clocks. 2nd picking is 11:30–12:00, DPD first. Picking and packing are done by 12:30. 12:30–13:00 is the manifest, counting, hold orders and a quick tidy.</li>
       <li><span>Couriers</span> DHL pack by 9:00, collection 10:00. UPS pack by 11:00, collection 12:00. DPD pack by 13:00, collection 14:00. Amazon pack by 14:00, collection 15:00. Royal Mail pack by 14:30, collection 15:30. Evri pack by 14:45, collection 15:45.</li>
       ${plans}
     </ul>
@@ -555,7 +566,10 @@ function weekTable(site, days, week) {
   const tasks = site.tasks.filter((task) => task.days.some((day) => day.raw));
   const head = days.map((day) => {
     const holiday = wholeDayHoliday(week, day.key);
-    return `<th class="${holiday ? "holiday" : ""}">${esc(day.shortLabel)}${holiday ? `<small>Holiday — LEDSone off</small>` : ""}</th>`;
+    const half = isHalfDay(day.iso) && !holiday;
+    const mark = holiday ? `<small>Holiday — LEDSone off</small>` : half ? `<small>Half day – finish 1 PM</small>` : "";
+    const tone = holiday ? "holiday" : half ? "half" : "";
+    return `<th class="${tone}">${esc(day.shortLabel)}${mark}</th>`;
   }).join("");
   const rows = tasks.map((task) => {
     const cells = days.map((day) => weekCell(task, day, week)).join("");
@@ -580,7 +594,9 @@ function personTable(week, days) {
   if (!week.people.length) return "";
   const head = days.map((day) => {
     const holiday = wholeDayHoliday(week, day.key);
-    return `<th class="${holiday ? "holiday" : ""}">${esc(day.shortLabel)}</th>`;
+    const half = isHalfDay(day.iso) && !holiday;
+    const mark = half ? `<small>Half day – finish 1 PM</small>` : "";
+    return `<th class="${holiday ? "holiday" : half ? "half" : ""}">${esc(day.shortLabel)}${mark}</th>`;
   }).join("");
   const rows = week.people.map((person) => {
     const info = dayOffInfo(person.dayOff);
@@ -607,7 +623,8 @@ function personGridCell(person, day, week, offKeys) {
   const time = note
     ? `<small class="cell-time">${note.split("\n").map((line) => esc(line)).join("<br>")}</small>`
     : "";
-  return `<td>${esc(text)}${time}</td>`;
+  const half = isHalfDay(day.iso) ? `<span class="half-badge">Half day – finish 1 PM</span>` : "";
+  return `<td>${half}${esc(text)}${time}</td>`;
 }
 
 function issuesView(week) {

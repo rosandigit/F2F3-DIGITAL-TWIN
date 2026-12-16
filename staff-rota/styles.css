@@ -201,6 +201,26 @@ h2 { font-size: 1.45rem; line-height: 1.2; }
 .badge.u3 { background: var(--u3-bg); color: var(--u3); }
 .badge.f2 { background: var(--f2-bg); color: var(--f2); }
 .badge.both { background: #eee7f8; color: #4c3478; }
+.half-badge {
+  display: inline-block;
+  margin: 0 0 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fff3cc;
+  color: #7a4e00;
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+td .half-badge {
+  display: block;
+  width: fit-content;
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+}
+.day-chip.half { background: #fff8e4; border-color: #e6d7a2; }
+.day-chip.half small { color: #7a4e00; }
+.day-chip.half[aria-pressed="true"] { background: var(--navy); color: white; border-color: var(--navy); }
+.day-chip.half[aria-pressed="true"] small { color: #ffd78a; }
 
 .day-title { font-size: 1.35rem; margin: 2px 0 10px; }
 .day-chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
@@ -312,6 +332,7 @@ details.hours-card { padding: 4px 14px; margin-bottom: 10px; }
 }
 .grid-table th small, .grid-table td small { display: block; font-weight: 800; }
 .grid-table .holiday, .grid-table th.holiday { background: var(--holiday-bg); color: var(--holiday); }
+.grid-table th.half { background: #fff8e4; color: #7a4e00; }
 .grid-table td.off, .grid-table td.leave { background: #eeeae6; color: #5c534c; font-weight: 800; }
 .issues label { display: block; font-weight: 800; margin: 12px 0 6px; }
 .issues select, .issues input, .issues textarea {
