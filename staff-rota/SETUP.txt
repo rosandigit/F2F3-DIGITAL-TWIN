@@ -40,3 +40,13 @@ To store them on the Issues tab:
 
 The page posts each new report as plain JSON. The script adds one row.
 Reports already saved only on a phone are not copied across.
+
+Courier collection ticks
+The same web app stores the Ready ticks. On the first tick the script
+adds a tab named Courier ticks with this header:
+Timestamp (Sri Lanka), Date, Site id, Site, Courier, Name, Ticked at (UK), Status.
+Each phone also keeps that day's ticks in the browser. When the web app
+URL is set, the page asks for today's ticks so every phone shows the
+same Ready / Not ready state. Paste the updated issues-apps-script.js
+and deploy a new version (Deploy → Manage deployments → Edit → New
+version) so the tick sheet and the read request are live.

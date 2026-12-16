@@ -1,4 +1,4 @@
-import { applyHalfDay, assignRoles, blocksForRoles, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
+import { applyHalfDay, assignRoles, blocksForRoles, coalesceTimeline, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
 
 const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_FULL = {
@@ -324,6 +324,22 @@ export function daysWithSaturday(days, startIso) {
 const MORNING_TASKS = new Set(["computer 1", "computer 2", "packing"]);
 const ROLE_KEYS = { "computer 1": "c1", "computer 2": "c2", packing: "pack" };
 
+export function packingSites(personName, week, dayKey) {
+  const found = [];
+  for (const site of week?.sites || []) {
+    if (morningCrewNames(week, site.id, dayKey).includes(personName)) found.push({ id: site.id, label: site.label });
+  }
+  return found;
+}
+
+export function dayKeyForIso(week, iso) {
+  if (!week?.startIso || !iso) return "";
+  for (let index = 0; index < DAY_ORDER.length; index += 1) {
+    if (shiftIso(week.startIso, index) === iso) return DAY_ORDER[index];
+  }
+  return "";
+}
+
 export function morningCrewNames(week, siteId, dayKey) {
   if (wholeDayHoliday(week, dayKey)) return [];
   const site = (week?.sites || []).find((item) => item.id === siteId);
@@ -373,7 +389,7 @@ function personBlocks(personName, week, dayKey) {
     const roles = assignRoles(crewByRole(week, site.id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(site.id, dayKey, roles);
-    const timed = half ? applyHalfDay(blocks) : blocks;
+    const timed = half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks;
     if (timed.length) parts.push({ site, blocks: timed });
   }
   return parts;
@@ -414,7 +430,7 @@ export function morningGridNote(personName, lines, week, dayKey) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(id, dayKey, roles);
-    const text = (half ? applyHalfDay(blocks) : blocks)
+    const text = (half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks)
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
       .join("\n");
     if (!text) continue;

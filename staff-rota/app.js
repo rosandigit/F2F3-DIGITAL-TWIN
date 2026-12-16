@@ -23,7 +23,11 @@ import {
   weekDays,
   weekHeading,
   wholeDayHoliday,
+  dayIso,
+  dayKeyForIso,
+  packingSites,
 } from "./parser.js";
+import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -82,6 +86,10 @@ app.addEventListener("click", (event) => {
   } else if (action === "day") {
     state.dayKey = button.dataset.day;
     render();
+  } else if (action === "tick") {
+    const result = applyTick(button.dataset, state.person);
+    render({ keepScroll: true });
+    postTick(result);
   } else if (action === "grid") {
     const grid = button.dataset.grid;
     if (!GRIDS.has(grid)) return;
@@ -363,6 +371,7 @@ function render({ keepScroll = false } = {}) {
     </main>
   `;
   window.scrollTo(0, y);
+  syncCourierTicks(week);
 }
 
 function weekButtons(selected) {
@@ -403,6 +412,7 @@ function tasksView(week) {
       </div>
       ${offNames.length ? `<p class="summary"><span>Day off</span> ${esc(offNames.join(", "))}</p>` : ""}
       ${info.notes.map((note) => `<p class="summary holiday-note">${esc(note)}</p>`).join("")}
+      ${courierStrip(person)}
       <div class="cards">${cards}</div>
     </section>
   `;
@@ -503,7 +513,56 @@ function siteBlock(site, key, week) {
     rows.push(`<li><p class="task">${esc(task.task)}</p><p class="who">${day.names.map((name) => esc(name)).join(", ")}</p></li>`);
   }
   const body = rows.length ? `<ul class="grid-list">${rows.join("")}</ul>` : `<p class="state">No task</p>`;
-  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${body}</section>`;
+  const iso = dayIso(week, key);
+  const ticks = iso && !wholeDayHoliday(week, key)
+    ? checklistHtml({ iso, siteId: site.id, siteLabel: site.label, compact: true })
+    : "";
+  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${ticks}${body}</section>`;
+}
+
+function courierStrip(person) {
+  const today = londonTodayIso();
+  const home = state.weeks.find((week) => week.startIso && today >= week.startIso && today <= week.endIso);
+  if (!home) return "";
+  const key = dayKeyForIso(home, today);
+  if (!key || wholeDayHoliday(home, key)) return "";
+  return packingSites(person.name, home, key)
+    .map((site) => checklistHtml({ iso: today, siteId: site.id, siteLabel: site.label }))
+    .join("");
+}
+
+function syncCourierTicks(week) {
+  const script = (ISSUES_SCRIPT_URL || "").trim();
+  if (!script || !week) return;
+  const dates = new Set();
+  const today = londonTodayIso();
+  if (week.startIso && today >= week.startIso && today <= week.endIso) dates.add(today);
+  if (state.view === "day") {
+    const iso = dayIso(week, state.dayKey);
+    if (iso) dates.add(iso);
+  }
+  syncCourierTicks.seen = syncCourierTicks.seen || new Set();
+  for (const iso of dates) {
+    const token = `${script}|${iso}`;
+    if (syncCourierTicks.seen.has(token)) continue;
+    syncCourierTicks.seen.add(token);
+    pullCourierTicks(script, iso).then((rows) => {
+      if (mergeServerTicks(iso, rows) && state.view !== "issues") render({ keepScroll: true });
+    });
+  }
+}
+
+function postTick(result) {
+  postCourierTick(ISSUES_SCRIPT_URL, {
+    timestamp: sriLankaStamp(),
+    date: result.iso,
+    siteId: result.siteId,
+    site: result.site,
+    courier: result.courier,
+    name: result.name,
+    tickedAt: result.at || "",
+    status: result.status,
+  }).catch(() => {});
 }
 
 function dayHoursNote(day) {
