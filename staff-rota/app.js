@@ -26,8 +26,10 @@ import {
   dayIso,
   dayKeyForIso,
   packingSites,
+  morningCrewNames,
 } from "./parser.js";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
+import { FORECAST_NOTE, expectCardHtml, shareHtml } from "./forecast.js";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -413,6 +415,7 @@ function tasksView(week) {
       ${offNames.length ? `<p class="summary"><span>Day off</span> ${esc(offNames.join(", "))}</p>` : ""}
       ${info.notes.map((note) => `<p class="summary holiday-note">${esc(note)}</p>`).join("")}
       ${courierStrip(person)}
+      ${forecastNoteFor(person, week)}
       <div class="cards">${cards}</div>
     </section>
   `;
@@ -461,7 +464,8 @@ function dayCard(day, offKeys, today, week, personName) {
   const half = isHalfDay(day.iso) && kind !== "holiday" && kind !== "off" && kind !== "leave"
     ? `<p class="half-badge">Half day – finish 1 PM</p>`
     : "";
-  return `<article class="card ${kind}${todayClass}"><p class="when">${esc(day.label)} ${todayMark}</p>${half}${body}</article>`;
+  const share = dayShare(personName, week, day);
+  return `<article class="card ${kind}${todayClass}"><p class="when">${esc(day.label)} ${todayMark}</p>${half}${share}${body}</article>`;
 }
 
 function timelineHtml(rows) {
@@ -485,9 +489,10 @@ function dayView(week) {
     .map((day) => dayChip(day, selected.key, week))
     .join("");
   const half = isHalfDay(selected.iso) && !holiday ? `<p class="half-badge">Half day – finish 1 PM</p>` : "";
+  const note = `<p class="expect-note">${esc(FORECAST_NOTE)}</p>`;
   const sites = holiday
-    ? `<section class="banner"><h3>${esc(selected.label)}</h3><p>Holiday — LEDSone off</p></section>`
-    : `<h3 class="day-title">${esc(selected.label)}</h3>${half}${dayHoursNote(selected)}${`<div class="day-layout">${week.sites.map((site) => siteBlock(site, selected.key, week)).join("")}</div>`}`;
+    ? `<section class="banner"><h3>${esc(selected.label)}</h3><p>Holiday — LEDSone off</p></section>${note}${expectSitesHtml(week, selected.key, ["u3", "f2", "u4"])}`
+    : `<h3 class="day-title">${esc(selected.label)}</h3>${half}${note}${dayHoursNote(selected)}<div class="day-layout">${week.sites.map((site) => siteBlock(site, selected.key, week)).join("")}</div>${expectSitesHtml(week, selected.key, ["u4"])}`;
   return `<section class="day-view"><div class="day-chips">${chips}</div>${sites}</section>`;
 }
 
@@ -517,7 +522,74 @@ function siteBlock(site, key, week) {
   const ticks = iso && !wholeDayHoliday(week, key)
     ? checklistHtml({ iso, siteId: site.id, siteLabel: site.label, compact: true })
     : "";
-  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${ticks}${body}</section>`;
+  const expected = expectCardHtml({ iso, siteId: site.id, dayKey: key, people: crewCount(week, site.id, key) });
+  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${expected}${ticks}${body}</section>`;
+}
+
+function crewCount(week, siteId, dayKey) {
+  if (siteId === "u4") return unit4Names(week, dayKey).length;
+  const names = morningCrewNames(week, siteId, dayKey);
+  return names.length;
+}
+
+function unit4Names(week, dayKey) {
+  if (wholeDayHoliday(week, dayKey)) return [];
+  const names = [];
+  for (const site of week?.sites || []) {
+    for (const task of site.tasks) {
+      if (!/^unit\s*4\s*picking/i.test(task.task)) continue;
+      const day = task.days.find((item) => item.key === dayKey);
+      if (!day || day.holiday || day.off || day.leave) continue;
+      for (const name of day.names || []) {
+        if (name && !names.includes(name)) names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
+function dayShare(personName, week, day) {
+  if (!day?.iso) return "";
+  return packingSites(personName, week, day.key)
+    .map((site) => shareHtml({
+      iso: day.iso,
+      siteId: site.id,
+      siteLabel: site.label,
+      people: crewCount(week, site.id, day.key),
+    }))
+    .join("");
+}
+
+function forecastNoteFor(person, week) {
+  const working = weekDays(week).some((day) => packingSites(person.name, week, day.key).length);
+  return working ? `<p class="expect-note">${esc(FORECAST_NOTE)}</p>` : "";
+}
+
+function expectSitesHtml(week, dayKey, siteIds) {
+  const iso = dayKey === "sat" ? saturdayDay(week.startIso)?.iso : dayIso(week, dayKey);
+  return siteIds.map((siteId) => expectCardHtml({
+    iso,
+    siteId,
+    dayKey,
+    people: crewCount(week, siteId, dayKey),
+  })).join("");
+}
+
+function expectWeekHtml(week, days, siteIds) {
+  const blocks = siteIds.map((siteId) => {
+    const cards = days.map((day) => expectCardHtml({
+      iso: day.iso,
+      siteId,
+      dayKey: day.key,
+      people: crewCount(week, siteId, day.key),
+      compact: true,
+    })).join("");
+    if (!cards) return "";
+    const label = siteId === "u3" ? "Unit 3" : siteId === "f2" ? "F2&F3" : "Unit 4";
+    return `<div class="expect-block"><h3>${esc(label)} expected orders</h3><div class="expect-row">${cards}</div></div>`;
+  }).join("");
+  if (!blocks) return "";
+  return `<div class="expect-week"><p class="expect-note">${esc(FORECAST_NOTE)}</p>${blocks}</div>`;
 }
 
 function courierStrip(person) {
@@ -590,12 +662,14 @@ function weekView(week) {
     const site = week.sites.find((item) => item.id === grid);
     if (site) body = weekTable(site, days, week);
   }
+  const expectSites = grid === "people" ? ["u3", "f2", "u4"] : grid === "u3" ? ["u3", "u4"] : [grid];
   return `<section class="week-view">
     <div class="grid-switch" role="tablist" aria-label="Week grid">
       ${gridButton("u3", "Unit 3")}
       ${gridButton("f2", "F2&F3")}
       ${gridButton("people", "Per person")}
     </div>
+    ${expectWeekHtml(week, days, expectSites)}
     ${hoursCard()}
     ${body}
   </section>`;

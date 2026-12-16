@@ -407,6 +407,45 @@ details.hours-card { padding: 4px 14px; margin-bottom: 10px; }
 .tick-btn.done { background: var(--f2); border-color: var(--f2); color: white; }
 .site .courier-card { margin-bottom: 12px; }
 
+.expect-note { color: var(--muted); font-size: 0.95rem; margin: 0 0 10px; }
+.expect-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+}
+.expect-kicker { color: var(--amber); font-weight: 800; font-size: 0.92rem; }
+.expect-day { font-weight: 800; margin-top: 4px; }
+.expect-card h4 { font-size: 1.15rem; margin-top: 2px; }
+.expect-orders { font-size: 1.45rem; font-weight: 800; margin-top: 4px; }
+.expect-parts, .expect-carry { margin-top: 4px; }
+.expect-card p { margin-top: 4px; }
+.expect-ok, .expect-bad, .expect-closed {
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-weight: 800;
+  margin-top: 8px;
+}
+.expect-ok { background: var(--f2-bg); color: var(--f2); }
+.expect-bad, .expect-closed { background: var(--off-bg); color: var(--off); }
+.expect-share {
+  background: var(--u3-bg);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-weight: 800;
+  margin: 8px 0;
+}
+.expect-week { margin-bottom: 12px; }
+.expect-block h3 { font-size: 1.15rem; margin: 8px 0; }
+.expect-row {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+.expect-row .expect-card { min-width: 250px; margin: 0; }
+
 button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 
 @media (min-width: 800px) {
