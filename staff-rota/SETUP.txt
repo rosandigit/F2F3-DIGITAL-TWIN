@@ -21,25 +21,35 @@ Until the sheet answers, the page uses the saved copy in snapshot.js
 (the 21 Dec 2026 and 28 Dec 2026 draft weeks).
 
 Issues
-Until ISSUES_SCRIPT_URL in config.js is filled in, Send stores the
-report in this phone's browser only. The page says
-"Kept on this phone only." Those reports stay on that phone.
+The Issues form has a speaking-language choice (Tamil / English), a Speak
+button that records the voice and writes the transcript, and a Retake option
+after each recording. Typing always works as a fallback.
 
-To store them on the Issues tab:
+Until ISSUES_SCRIPT_URL in config.js is filled in, Send stores the report and
+its recording in this phone's browser only (history list on that phone).
+
+To store them centrally on the Issues tab, with recordings in Google Drive:
 1. Open the rota spreadsheet.
-2. Extensions → Apps Script.
-3. Paste issues-apps-script.js from this folder.
-4. Confirm a tab named Issues with the header row:
-   Timestamp (Sri Lanka), Name, Date, Site, Issue, Status.
-5. Deploy → New deployment → Web app.
+2. Extensions -> Apps Script.
+3. Replace the script with issues-apps-script.js from this folder.
+4. The Issues tab header is:
+   Timestamp (UK), Name, Language, Transcript, Audio link, Status,
+   Date, Site, Issue id, Timestamp (Sri Lanka).
+   Status is blank for new issues.
+5. Deploy -> New deployment -> Web app.
    Execute as: Me
    Who has access: Anyone
+   Approve the permissions (Sheets and Drive) when Google asks.
 6. Copy the web app URL (it ends in /exec) into config.js:
    export const ISSUES_SCRIPT_URL = "https://script.google.com/macros/s/..../exec";
 7. Commit config.js in the staff-rota folder and refresh the page.
 
-The page posts each new report as plain JSON. The script adds one row.
-Reports already saved only on a phone are not copied across.
+The page posts each issue as plain JSON, with the recording as base64.
+The script saves the recording in the Drive folder
+"LEDSone staff rota voice issues" (shared: anyone with the link can view),
+adds one row, and returns the audio link. The same issue id is never added
+twice. Issues saved on a phone before the URL was set can be sent with the
+"Send now" button on the Issues page.
 
 Courier collection ticks
 The same web app stores the Ready ticks. On the first tick the script

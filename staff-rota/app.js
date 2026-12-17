@@ -1,4 +1,5 @@
 import { DEFAULT_TAB, ISSUES_SCRIPT_URL, SHEET_ID } from "./config.js";
+import { blobToBase64, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js";
 import { SNAPSHOT_TABS } from "./snapshot.js";
 import {
   DAY_FULL,
@@ -67,6 +68,7 @@ app.addEventListener("click", (event) => {
   const action = button.dataset.action;
   if (action === "view") {
     stopMic();
+    stopRecording().catch(() => {});
     state.view = button.dataset.view;
     if (state.view === "issues") {
       state.issueSaved = false;
@@ -105,6 +107,14 @@ app.addEventListener("click", (event) => {
     saveIssue();
   } else if (action === "mic") {
     toggleMic(button);
+  } else if (action === "issue-lang") {
+    setIssueLang(button.dataset.lang);
+  } else if (action === "retake-issue") {
+    retakeIssue();
+  } else if (action === "play-issue") {
+    playIssue(button);
+  } else if (action === "send-pending") {
+    sendPendingIssues();
   }
 });
 
@@ -760,55 +770,130 @@ function personGridCell(person, day, week, offKeys) {
   return `<td>${half}${esc(text)}${time}</td>`;
 }
 
+
+const ISSUE_LANGS = { "ta-IN": "தமிழ்", "en-GB": "English" };
+const ISSUE_LANG_KEY = "ledsone-rota-issue-lang";
+
+function issueLang() {
+  const saved = localStorage.getItem(ISSUE_LANG_KEY);
+  return ISSUE_LANGS[saved] ? saved : "ta-IN";
+}
+
+function langLabel(code) {
+  if (code === "ta-IN" || code === "ta") return "தமிழ்";
+  if (code === "en-GB" || code === "en") return "English";
+  return code ? String(code) : "Typed";
+}
+
+function setIssueLang(lang) {
+  if (!ISSUE_LANGS[lang]) return;
+  const fields = readIssueForm();
+  localStorage.setItem(ISSUE_LANG_KEY, lang);
+  stopMic();
+  render({ keepScroll: true });
+  fillIssueForm(fields);
+}
+
+function readIssueForm() {
+  return {
+    name: document.querySelector("#issue-name")?.value || "",
+    date: document.querySelector("#issue-date")?.value || "",
+    site: document.querySelector("#issue-site")?.value || "",
+    issue: document.querySelector("#issue-text")?.value || "",
+  };
+}
+
 function issuesView(week) {
   const names = week.people.map((person) => person.name);
   const selected = names.includes(state.person) ? state.person : "";
-  const options = [`<option value="">Choose name</option>`]
-    .concat(names.map((name) => `<option value="${attr(name)}"${name === selected ? " selected" : ""}>${esc(name)}</option>`))
+  const options = ['<option value="">Choose name</option>']
+    .concat(names.map((name) => '<option value="' + attr(name) + '"' + (name === selected ? " selected" : "") + '>' + esc(name) + '</option>'))
     .join("");
-  const mic = speechSupported() ? `<button type="button" class="mic" data-action="mic">Mic</button>` : "";
-  const storeNote = (ISSUES_SCRIPT_URL || "").trim()
-    ? ""
-    : `<p class="hint">Kept on this phone only.</p>`;
-  return `<section class="issues">
-    <h3>Report a problem</h3>
-    ${storeNote}
-    <label for="issue-name">Name</label>
-    <select id="issue-name">${options}</select>
-    <label for="issue-date">Date</label>
-    <input id="issue-date" type="date" value="${attr(londonTodayIso())}">
-    <label for="issue-site">Site</label>
-    <select id="issue-site">
-      <option value="">Choose site</option>
-      <option>Unit 3</option>
-      <option>F2&amp;F3</option>
-      <option>Other</option>
-    </select>
-    <label for="issue-text">What is wrong?</label>
-    <div class="issue-box">
-      <textarea id="issue-text" rows="4" placeholder="Type the problem"></textarea>
-      ${mic}
-    </div>
-    ${state.issueError ? `<p class="alert" role="alert">${esc(state.issueError)}</p>` : ""}
-    ${state.issueSaved ? `<p class="saved" role="status">Saved</p>` : ""}
-    <button type="button" class="save" data-action="save-issue">Send</button>
-    <h3>Recent issues</h3>
-    <div data-issue-list>${issueListHtml()}</div>
-  </section>`;
+  const lang = issueLang();
+  const canSpeak = speechSupported() || recordingSupported();
+  const mic = canSpeak ? '<button type="button" class="mic" data-action="mic">🎤 Speak / பேசுங்கள்</button>' : "";
+  const langButtons = Object.entries(ISSUE_LANGS).map(([code, label]) =>
+    '<button type="button" class="lang" data-action="issue-lang" data-lang="' + code + '" aria-pressed="' + (lang === code) + '">' + label + '</button>').join("");
+  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
+  const pending = readLocalIssues().filter((item) => central && item.sent === false).length;
+  const storeNote = central
+    ? (pending ? '<p class="hint">' + pending + ' issue' + (pending === 1 ? "" : "s") + ' not sent yet. <button type="button" class="link-btn" data-action="send-pending">Send now</button></p>' : "")
+    : '<p class="hint">Kept on this phone only. / இந்த போனில் மட்டும் சேமிக்கப்படும்.</p>';
+  return '<section class="issues">'
+    + '<h3>Report a problem / பிரச்சனையை தெரிவிக்க</h3>'
+    + storeNote
+    + '<label for="issue-name">Name / பெயர்</label>'
+    + '<select id="issue-name">' + options + '</select>'
+    + '<label for="issue-date">Date / தேதி</label>'
+    + '<input id="issue-date" type="date" value="' + attr(londonTodayIso()) + '">'
+    + '<label for="issue-site">Site</label>'
+    + '<select id="issue-site">'
+    + '<option value="">Choose site</option>'
+    + '<option>Unit 3</option>'
+    + '<option>F2&amp;F3</option>'
+    + '<option>Other</option>'
+    + '</select>'
+    + '<p class="lang-label" id="issue-lang-label">Speaking language / பேசும் மொழி</p>'
+    + '<div class="lang-switch" role="group" aria-labelledby="issue-lang-label">' + langButtons + '</div>'
+    + '<label for="issue-text">What is wrong? / என்ன பிரச்சனை?</label>'
+    + '<div class="issue-box">'
+    + '<textarea id="issue-text" rows="4" lang="' + (lang === "ta-IN" ? "ta" : "en") + '" placeholder="' + (lang === "ta-IN" ? "பேசுங்கள் அல்லது தட்டச்சு செய்யுங்கள் / Speak or type" : "Speak or type the problem") + '"></textarea>'
+    + mic
+    + '<div class="take-review" data-take-review hidden></div>'
+    + '<p class="hint mic-hint" data-mic-hint>' + (canSpeak ? (speechSupported() ? "Tap Speak, talk, then tap Stop. You can also type." : "Tap Speak to record your voice, then type the problem.") : "Voice is not supported in this browser. Please type.") + '</p>'
+    + '</div>'
+    + (state.issueError ? '<p class="alert" role="alert">' + esc(state.issueError) + '</p>' : "")
+    + (state.issueSaved ? '<p class="saved" role="status">' + esc(state.issueSaved) + '</p>' : "")
+    + '<button type="button" class="save" data-action="save-issue">Send / அனுப்பு</button>'
+    + '<h3>Issue history / பிரச்சனை வரலாறு</h3>'
+    + '<div data-issue-list>' + issueListHtml() + '</div>'
+    + '</section>';
 }
 
 function issueListHtml() {
   return state.issues.length
-    ? `<ul class="issue-list">${state.issues.map(issueItem).join("")}</ul>`
-    : `<p class="hint">No issues yet.</p>`;
+    ? '<ul class="issue-list">' + state.issues.map(issueItem).join("") + '</ul>'
+    : '<p class="hint">No issues yet.</p>';
 }
 
 function issueItem(issue) {
-  return `<li>
-    <p class="when">${esc(issue.name)} · ${esc(issue.site)} · ${esc(issue.date)}</p>
-    <p>${esc(issue.issue)}</p>
-    <p class="meta">${esc(issue.timestamp)} Sri Lanka · ${esc(issue.status)}</p>
-  </li>`;
+  const when = issue.timestampUk || issue.timestamp || "";
+  const zone = issue.timestampUk ? " UK" : " Sri Lanka";
+  const lang = issue.language ? langLabel(issue.language) : "Typed";
+  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
+  const where = central ? (issue.sent === false ? "Not sent yet" : "Sent") : "On this phone";
+  const play = issue.hasAudio || issue.audioUrl
+    ? '<button type="button" class="play" data-action="play-issue" data-id="' + attr(issue.id) + '"' + (issue.audioUrl ? ' data-url="' + attr(issue.audioUrl) + '"' : "") + '>▶ Play</button>'
+    : '<span class="meta">No recording</span>';
+  return '<li>'
+    + '<p class="when">' + esc(when) + zone + ' · ' + esc(issue.name) + ' · ' + esc(lang) + '</p>'
+    + '<p class="issue-text" lang="' + (issue.language === "ta-IN" ? "ta" : "en") + '">' + esc(issue.issue) + '</p>'
+    + '<p class="meta">' + esc(issue.site || "") + (issue.date ? ' · for ' + esc(issue.date) : "") + ' · ' + esc(where) + '</p>'
+    + '<div class="play-row">' + play + '</div>'
+    + '</li>';
+}
+
+async function playIssue(button) {
+  const row = button.closest("li") || button.parentElement;
+  let audio = row.querySelector("audio");
+  if (!audio) {
+    let src = "";
+    try {
+      const blob = await getAudio(button.dataset.id);
+      if (blob) src = URL.createObjectURL(blob);
+    } catch { /* fall back to the Drive link */ }
+    if (!src && button.dataset.url) src = button.dataset.url;
+    if (!src) {
+      button.textContent = "Recording not on this phone";
+      return;
+    }
+    audio = document.createElement("audio");
+    audio.controls = true;
+    audio.preload = "auto";
+    audio.src = src;
+    row.querySelector(".play-row").appendChild(audio);
+  }
+  audio.play().catch(() => {});
 }
 
 function speechSupported() {
@@ -816,6 +901,49 @@ function speechSupported() {
 }
 
 let recognition = null;
+let pendingAudio = null;
+let pendingStop = null;
+let takeBaseText = "";
+let reviewUrl = "";
+
+function hideTakeReview() {
+  const box = document.querySelector("[data-take-review]");
+  if (box) { box.hidden = true; box.innerHTML = ""; }
+  if (reviewUrl) { URL.revokeObjectURL(reviewUrl); reviewUrl = ""; }
+  document.querySelectorAll('[data-action="mic"]').forEach((item) => { item.hidden = false; });
+}
+
+function showTakeReview(blob) {
+  const box = document.querySelector("[data-take-review]");
+  if (!box) return;
+  if (reviewUrl) { URL.revokeObjectURL(reviewUrl); reviewUrl = ""; }
+  let player = "";
+  if (blob) {
+    reviewUrl = URL.createObjectURL(blob);
+    player = '<audio controls preload="auto" src="' + reviewUrl + '"></audio>';
+  }
+  box.innerHTML = '<p class="take-title">Check your recording / உங்கள் பதிவை சரிபார்க்கவும்</p>'
+    + player
+    + '<p class="hint">Wrong words? Fix them by typing in the box above. / தவறான வார்த்தைகளை மேலே தட்டச்சு செய்து திருத்தலாம்.</p>'
+    + '<div class="take-actions">'
+    + '<button type="button" class="retake" data-action="retake-issue">↺ மீண்டும் பதிவு / Retake</button>'
+    + '<button type="button" class="save" data-action="save-issue">✓ Send / அனுப்பு</button>'
+    + '</div>';
+  box.hidden = false;
+  document.querySelectorAll('[data-action="mic"]').forEach((item) => { item.hidden = true; });
+  setMicHint("");
+}
+
+async function retakeIssue() {
+  if (pendingStop) { await pendingStop; pendingStop = null; }
+  pendingAudio = null;
+  hideTakeReview();
+  const field = document.querySelector("#issue-text");
+  if (field) field.value = takeBaseText;
+  const mic = document.querySelector('[data-action="mic"]');
+  if (mic) toggleMic(mic);
+}
+let micLive = false;
 
 function stopMic() {
   if (recognition) {
@@ -828,34 +956,114 @@ function stopMic() {
 function toggleMic(button) {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   const field = document.querySelector("#issue-text");
-  if (!Rec || !field) return;
-  if (recognition) {
-    stopMic();
-    button.textContent = "Mic";
+  if (!field) return;
+  if (!Rec) {
+    toggleRecordOnly(button);
+    return;
+  }
+  if (micLive || recognition || isRecording()) {
+    pendingStop = finishVoice().then((blob) => { if (blob) pendingAudio = blob; showTakeReview(blob); });
+    button.textContent = "🎤 Speak / பேசுங்கள்";
     button.classList.remove("live");
     return;
   }
+  pendingAudio = null;
+  hideTakeReview();
   const base = field.value.trim();
-  recognition = new Rec();
-  recognition.lang = "en-GB";
-  recognition.interimResults = true;
-  recognition.onresult = (event) => {
-    const said = [...event.results].map((result) => result[0].transcript).join("").trim();
-    field.value = base && said ? `${base} ${said}` : said || base;
+  takeBaseText = base;
+  state.issueSpoken = issueLang();
+  beginRecording();
+  const handlers = {
+    onresult: (event) => {
+      const said = [...event.results].map((result) => result[0].transcript).join("").trim();
+      field.value = base && said ? base + " " + said : said || base;
+    },
+    onerror: (event) => {
+      const code = event && event.error;
+      if (code && code !== "no-speech" && code !== "aborted") {
+        setMicHint(code === "not-allowed" ? "Microphone blocked. Allow the microphone, or type." : "Speech-to-text stopped. Your voice is still recorded; you can type the problem.");
+      }
+    },
+    onend: () => {
+      recognition = null;
+      if (micLive && state.micRestarts < 20) {
+        state.micRestarts += 1;
+        try {
+          recognition = new Rec();
+          recognition.lang = issueLang();
+          recognition.interimResults = true;
+          Object.assign(recognition, handlers);
+          recognition.start();
+        } catch { recognition = null; }
+      }
+    },
   };
-  recognition.onerror = () => {
-    stopMic();
-    button.textContent = "Mic";
-    button.classList.remove("live");
-  };
-  recognition.onend = () => {
-    recognition = null;
-    button.textContent = "Mic";
-    button.classList.remove("live");
-  };
-  button.textContent = "Stop";
+  micLive = true;
+  state.micRestarts = 0;
+  button.textContent = "■ Stop";
   button.classList.add("live");
-  recognition.start();
+  try {
+    recognition = new Rec();
+    recognition.lang = issueLang();
+    recognition.interimResults = true;
+    Object.assign(recognition, handlers);
+    recognition.start();
+  } catch { recognition = null; }
+}
+
+function setMicHint(text) {
+  const hint = document.querySelector("[data-mic-hint]");
+  if (hint) hint.textContent = text;
+}
+
+function setMicIdle() {
+  micLive = false;
+  document.querySelectorAll('[data-action="mic"]').forEach((item) => {
+    item.textContent = "🎤 Speak / பேசுங்கள்";
+    item.classList.remove("live");
+  });
+}
+
+async function beginRecording() {
+  if (!recordingSupported()) return;
+  try {
+    await startRecording();
+    setMicHint("Listening and recording… tap Stop when finished.");
+  } catch {
+    setMicHint("Microphone not available. Please type the problem.");
+  }
+}
+
+async function finishVoice() {
+  micLive = false;
+  stopMic();
+  let blob = null;
+  try { blob = await stopRecording(); } catch { blob = null; }
+  setMicIdle();
+  return blob;
+}
+
+async function toggleRecordOnly(button) {
+  if (isRecording()) {
+    const blob = await stopRecording();
+    if (blob) pendingAudio = blob;
+    button.textContent = "🎤 Speak / பேசுங்கள்";
+    button.classList.remove("live");
+    showTakeReview(blob);
+    return;
+  }
+  pendingAudio = null;
+  hideTakeReview();
+  takeBaseText = (document.querySelector("#issue-text")?.value || "").trim();
+  state.issueSpoken = issueLang();
+  try {
+    await startRecording();
+    button.textContent = "■ Stop";
+    button.classList.add("live");
+    setMicHint("Recording… tap Stop when finished, then type the problem.");
+  } catch {
+    setMicHint("Microphone not available. Please type the problem.");
+  }
 }
 
 function readLocalIssues() {
@@ -897,18 +1105,64 @@ function sriLankaStamp(date = new Date()) {
   return `${pick("year")}-${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")}`;
 }
 
-async function saveIssue() {
-  const fields = {
-    name: document.querySelector("#issue-name")?.value || "",
-    date: document.querySelector("#issue-date")?.value || "",
-    site: document.querySelector("#issue-site")?.value || "",
-    issue: document.querySelector("#issue-text")?.value || "",
+
+function ukStamp(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type)?.value || "";
+  return pick("year") + "-" + pick("month") + "-" + pick("day") + " " + pick("hour") + ":" + pick("minute");
+}
+
+async function postIssue(saved, blob) {
+  const script = (ISSUES_SCRIPT_URL || "").trim();
+  if (!script) return { sent: false, audioUrl: "" };
+  const body = {
+    kind: "voice-issue",
+    id: saved.id,
+    timestamp: saved.timestamp,
+    timestampUk: saved.timestampUk,
+    name: saved.name,
+    date: saved.date,
+    site: saved.site,
+    language: saved.language,
+    transcript: saved.issue,
+    issue: saved.issue,
+    status: "",
   };
+  if (blob) {
+    body.audioBase64 = await blobToBase64(blob);
+    body.audioMime = blob.type || "audio/webm";
+    body.audioExt = extFor(blob.type);
+  }
+  const response = await fetch(script, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(body),
+  });
+  let result = null;
+  try { result = await response.json(); } catch { result = null; }
+  if (!response.ok || (result && result.ok === false)) throw new Error("send failed");
+  return { sent: true, audioUrl: (result && result.audioUrl) || "" };
+}
+
+async function saveIssue() {
+  const fields = readIssueForm();
   state.issueError = "";
-  state.issueSaved = false;
-  stopMic();
+  state.issueSaved = "";
+  if (pendingStop) { await pendingStop; pendingStop = null; }
+  const recorded = await finishVoice();
+  const blob = recorded || pendingAudio;
   let cleaned;
   try {
+    if (blob && !String(fields.issue || "").trim()) fields.issue = "(Voice recording, no transcript)";
     cleaned = cleanIssue(fields);
   } catch (error) {
     state.issueError = error.message || "Could not save";
@@ -917,35 +1171,57 @@ async function saveIssue() {
     return;
   }
   const saved = {
-    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
     timestamp: sriLankaStamp(),
+    timestampUk: ukStamp(),
     name: cleaned.name,
     date: cleaned.date,
     site: cleaned.site,
     issue: cleaned.issue,
-    status: "Open",
+    language: state.issueSpoken || "",
+    hasAudio: Boolean(blob),
+    audioUrl: "",
+    sent: false,
+    status: "",
   };
-  const script = (ISSUES_SCRIPT_URL || "").trim();
-  if (script) {
+  if (blob) {
+    try { await putAudio(saved.id, blob); } catch { saved.hasAudio = false; }
+  }
+  pendingAudio = null;
+  takeBaseText = "";
+  state.issueSpoken = "";
+  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
+  if (central) {
     try {
-      await fetch(script, {
-        method: "POST",
-        mode: "no-cors",
-        cache: "no-store",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(saved),
-      });
+      const result = await postIssue(saved, blob);
+      saved.sent = result.sent;
+      saved.audioUrl = result.audioUrl;
+      state.issueSaved = "Saved and sent";
     } catch {
-      state.issues = [saved, ...readLocalIssues().filter((item) => item.id !== saved.id)];
-      writeLocalIssues(state.issues);
-      state.issueError = "Could not send. Kept on this phone only.";
-      render({ keepScroll: true });
-      return;
+      state.issueError = "Could not send. Kept on this phone; use Send now later.";
     }
+  } else {
+    state.issueSaved = "Saved on this phone";
   }
   state.issues = [saved, ...readLocalIssues().filter((item) => item.id !== saved.id)];
   writeLocalIssues(state.issues);
-  state.issueSaved = true;
+  render({ keepScroll: true });
+}
+
+async function sendPendingIssues() {
+  const issues = readLocalIssues();
+  for (const item of issues) {
+    if (item.sent !== false) continue;
+    let blob = null;
+    if (item.hasAudio) { try { blob = await getAudio(item.id); } catch { blob = null; } }
+    try {
+      const result = await postIssue({ ...item, timestampUk: item.timestampUk || item.timestamp }, blob);
+      item.sent = result.sent;
+      item.audioUrl = result.audioUrl;
+    } catch { /* keep pending */ }
+  }
+  writeLocalIssues(issues);
+  state.issues = issues;
   render({ keepScroll: true });
 }
 

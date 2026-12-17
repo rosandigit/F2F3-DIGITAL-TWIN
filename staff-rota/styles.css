@@ -455,3 +455,31 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
   .day-chips { grid-template-columns: repeat(7, 1fr); }
   .hours-list span { display: inline; margin-right: 8px; }
 }
+
+.lang-label { font-weight: 800; margin: 12px 0 6px; }
+.lang-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lang-switch .lang {
+  min-height: 48px;
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+.lang-switch .lang[aria-pressed="true"] { background: #1f3a5f; border-color: #1f3a5f; color: white; }
+.mic-hint { margin: 0; }
+.issue-text { white-space: pre-wrap; }
+.play-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.play-row .play { min-height: 44px; padding: 8px 16px; border: 0; border-radius: 12px; background: #1f3a5f; color: white; font-weight: 800; }
+.play-row audio { width: 100%; max-width: 320px; }
+.link-btn { border: 0; background: none; color: #1f3a5f; font-weight: 800; text-decoration: underline; padding: 0; }
+
+.take-review { border: 2px solid #1f3a5f; border-radius: 14px; padding: 12px; background: #f4f7fb; display: grid; gap: 8px; }
+.take-review[hidden] { display: none; }
+.take-title { margin: 0; font-weight: 800; }
+.take-review audio { width: 100%; }
+.take-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.take-actions button { min-height: 56px; border: 0; border-radius: 14px; font-size: 1.05rem; font-weight: 800; }
+.take-actions .retake { background: #fff1dc; color: #8a4b08; border: 2px solid #e0a85a; }
+.take-actions .save { background: #1f7a3a; color: white; }
+.mic[hidden] { display: none; }
