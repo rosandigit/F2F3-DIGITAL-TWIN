@@ -490,3 +490,8 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 .mic-row .live-retake { min-height: 52px; border-radius: 14px; font-weight: 800; padding: 10px 12px; background: #fff1dc; color: #8a4b08; border: 2px solid #e0a85a; }
 .live-retake[hidden] { display: none; }
 .mic-after { margin: 0; }
+
+.pdf-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.pdf-btn { min-height: 46px; padding: 8px 16px; border-radius: 12px; border: 2px solid #1f3a5f; background: white; color: #1f3a5f; font-weight: 800; }
+.pdf-btn[disabled] { opacity: 0.6; }
+.pdf-status { font-weight: 700; color: #5c534c; }

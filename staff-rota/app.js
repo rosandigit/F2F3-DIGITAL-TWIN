@@ -31,6 +31,8 @@ import {
 } from "./parser.js";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 import { FORECAST_NOTE, expectCardHtml, shareHtml } from "./forecast.js";
+import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
+import { rangeFromTab } from "./parser.js";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -94,6 +96,8 @@ app.addEventListener("click", (event) => {
     const result = applyTick(button.dataset, state.person);
     render({ keepScroll: true });
     postTick(result);
+  } else if (action === "pdf") {
+    downloadWeekPdf(button);
   } else if (action === "grid") {
     const grid = button.dataset.grid;
     if (!GRIDS.has(grid)) return;
@@ -681,10 +685,62 @@ function weekView(week) {
       ${gridButton("f2", "F2&F3")}
       ${gridButton("people", "Per person")}
     </div>
+    ${grid === "u3" || grid === "f2" ? pdfButtonHtml() : ""}
     ${expectWeekHtml(week, days, expectSites)}
     ${hoursCard()}
     ${body}
   </section>`;
+}
+
+function pdfButtonHtml() {
+  return `<div class="pdf-row"><button type="button" class="pdf-btn" data-action="pdf">⬇ Download PDF / PDF பதிவிறக்கு</button><span class="pdf-status" data-pdf-status role="status"></span></div>`;
+}
+
+function pdfCell(task, day, week) {
+  if (day.key === "sat" || wholeDayHoliday(week, day.key)) return { text: "Holiday", tone: "holiday" };
+  const cell = task.days.find((item) => item.key === day.key);
+  if (!cell || !cell.raw) return { text: "", tone: "" };
+  if (cell.holiday) return { text: "Holiday", tone: "holiday" };
+  if (cell.leave && !cell.names.length) return { text: "Leave", tone: "leave" };
+  if (cell.off || !cell.names.length) return { text: "", tone: "" };
+  return { text: cell.names.join(", "), tone: "" };
+}
+
+function weekPdfModel(week, site, days) {
+  const tasks = site.tasks.filter((task) => task.days.some((day) => day.raw));
+  const head = days.map((day) => {
+    const holiday = wholeDayHoliday(week, day.key);
+    const half = isHalfDay(day.iso) && !holiday;
+    return {
+      text: day.shortLabel,
+      sub: holiday ? "Holiday – LEDSone off" : half ? "Half day – finish 1 PM" : "",
+      tone: holiday ? "holiday" : half ? "half" : "",
+    };
+  });
+  const rows = tasks.map((task) => [{ text: task.task, tone: "" }, ...days.map((day) => pdfCell(task, day, week))]);
+  const notes = [week.note].filter(Boolean);
+  return { title: weekHeading(week.tabName), draft: Boolean(week.draft), notes, siteLabel: site.label, head, rows };
+}
+
+async function downloadWeekPdf(button) {
+  const week = currentWeek();
+  const grid = GRIDS.has(state.weekGrid) ? state.weekGrid : "u3";
+  const site = week && (grid === "u3" || grid === "f2") ? week.sites.find((item) => item.id === grid) : null;
+  const status = document.querySelector("[data-pdf-status]");
+  if (!week || !site) return;
+  button.disabled = true;
+  if (status) status.textContent = "Preparing PDF…";
+  try {
+    const JsPDF = await loadPdfLibs();
+    const days = daysWithSaturday(weekDays(week), week.startIso);
+    const doc = buildWeekPdf(JsPDF, weekPdfModel(week, site, days));
+    savePdf(doc, pdfFileName(site, rangeFromTab(week.tabName), week.tabName));
+    if (status) status.textContent = "";
+  } catch (error) {
+    if (status) status.textContent = "Could not make the PDF. Check the internet and try again.";
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function gridButton(grid, label) {
