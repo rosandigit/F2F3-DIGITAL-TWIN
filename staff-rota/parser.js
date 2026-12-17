@@ -395,6 +395,63 @@ function personBlocks(personName, week, dayKey) {
   return parts;
 }
 
+
+function hasKitchenTask(personName, week, dayKey) {
+  if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
+  const person = (week?.people || []).find((item) => item.name === personName);
+  const day = person?.days.find((item) => item.key === dayKey);
+  if (day && (day.off || day.leave || day.holiday)) return false;
+  if (day && (day.lines || []).some((line) => /kitchen|clean/i.test(taskLine(line).text))) return true;
+  for (const site of week?.sites || []) {
+    for (const task of site.tasks) {
+      if (!/kitchen|clean/i.test(String(task.task || ""))) continue;
+      const cell = task.days.find((item) => item.key === dayKey);
+      if (!cell || cell.holiday || cell.off || cell.leave) continue;
+      if ((cell.names || []).includes(personName)) return true;
+    }
+  }
+  return false;
+}
+
+// Kitchen cleaning goes after picking/packing: 15:00-16:00 on full days, 12:30-13:00 on half days.
+function withKitchenCleaning(rows, half) {
+  const start = half ? 12 * 60 + 30 : 15 * 60;
+  const end = half ? 13 * 60 : 16 * 60;
+  const out = [];
+  const displaced = [];
+  for (const row of rows) {
+    if (row.kind === "note" || row.end <= start || row.start >= end) {
+      out.push({ ...row });
+      continue;
+    }
+    if (row.start < start) out.push({ ...row, end: start });
+    if (row.end > end) out.push({ ...row, start: end });
+    if (row.start >= start) displaced.push(row);
+  }
+  if (displaced.length) {
+    const before = out.filter((row) => row.kind !== "note" && row.end <= start).sort((a, b) => a.end - b.end);
+    const prev = before[before.length - 1];
+    const text = displaced.map((row) => row.label).join(", ");
+    if (prev && prev.kind !== "break") {
+      prev.label = prev.label + ", then " + text;
+    } else {
+      out.push({ start: prev ? prev.end : start - 30, end: start, kind: "work", label: text });
+    }
+  }
+  out.push({ start, end, kind: "work", label: "Kitchen cleaning" });
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const row of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.kind === row.kind && last.label === row.label && last.end === row.start) {
+      last.end = row.end;
+      continue;
+    }
+    merged.push(row);
+  }
+  return merged;
+}
+
 export function dayTimeline(personName, week, dayKey) {
   const parts = personBlocks(personName, week, dayKey);
   const multi = parts.length > 1;
@@ -412,7 +469,11 @@ export function dayTimeline(personName, week, dayKey) {
     }
   }
   rows.sort((a, b) => a.start - b.start || a.end - b.end);
-  return rows;
+  if (!hasKitchenTask(personName, week, dayKey)) return rows;
+  return withKitchenCleaning(rows, isHalfDay(dayIso(week, dayKey))).map((row) => ({
+    ...row,
+    when: row.kind === "note" ? "Note" : compactRange(row.start, row.end),
+  }));
 }
 
 export function morningGridNote(personName, lines, week, dayKey) {
@@ -426,15 +487,23 @@ export function morningGridNote(personName, lines, week, dayKey) {
     if (id && !siteIds.includes(id)) siteIds.push(id);
   }
   const notes = [];
+  const kitchen = hasKitchenTask(personName, week, dayKey);
   for (const id of siteIds) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(id, dayKey, roles);
-    const text = (half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks)
+    let timed = half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks;
+    if (kitchen) timed = withKitchenCleaning(timed, half);
+    const text = timed
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
       .join("\n");
     if (!text) continue;
     notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
+  }
+  if (!notes.length && kitchen) {
+    const start = half ? 12 * 60 + 30 : 15 * 60;
+    const end = half ? 13 * 60 : 16 * 60;
+    notes.push(compactRange(start, end) + " Kitchen cleaning");
   }
   return notes.join("\n");
 }
