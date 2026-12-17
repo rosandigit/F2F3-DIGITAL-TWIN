@@ -495,6 +495,100 @@ function withKitchenCleaning(rows, half) {
   return merged;
 }
 
+function personOffThatDay(personName, week, dayKey) {
+  const person = (week?.people || []).find((item) => item.name === personName);
+  const day = person?.days.find((item) => item.key === dayKey);
+  return Boolean(day && (day.off || day.leave || day.holiday));
+}
+
+// True when the person's PER PERSON lines, or a grid row whose label matches, name this task that day.
+function hasTaskNamed(personName, week, dayKey, lineTest, gridTest, siteOnly = "") {
+  if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
+  if (personOffThatDay(personName, week, dayKey)) return false;
+  const person = (week?.people || []).find((item) => item.name === personName);
+  const day = person?.days.find((item) => item.key === dayKey);
+  if (day && (day.lines || []).some((line) => {
+    const item = taskLine(line);
+    if (!lineTest(item.text)) return false;
+    if (siteOnly === "u3" && item.sites && !item.sites.includes("Unit 3")) return false;
+    return true;
+  })) return true;
+  for (const site of week?.sites || []) {
+    if (siteOnly && site.id !== siteOnly) continue;
+    for (const task of site.tasks) {
+      if (!gridTest(String(task.task || ""))) continue;
+      const cell = task.days.find((item) => item.key === dayKey);
+      if (!cell || cell.holiday || cell.off || cell.leave) continue;
+      if ((cell.names || []).includes(personName)) return true;
+    }
+  }
+  return false;
+}
+
+function hasReturnParcel(personName, week, dayKey) {
+  return hasTaskNamed(personName, week, dayKey, (t) => /return\s*parcel/i.test(t), (t) => /return\s*parcel/i.test(t));
+}
+
+// Unit 3 Vendor picking (weekly Monday task): grid row "Vendor picking" in Unit 3, or a PER PERSON line "U3 Vendor picking".
+function hasVendorPicking(personName, week, dayKey) {
+  return hasTaskNamed(personName, week, dayKey, (t) => /vendor\s*picking/i.test(t), (t) => /vendor\s*picking/i.test(t), "u3");
+}
+
+const VENDOR_PICKING_LABEL = "Vendor picking at Unit 3";
+const RETURN_PARCEL_LABEL = "Return parcel";
+
+function isPackingWork(row) {
+  if (row.kind === "note" || row.kind === "break") return false;
+  return !/manifest|box filling|tidying|kitchen|return parcel|vendor picking/i.test(String(row.label || ""));
+}
+
+// Put a fixed block in [start, end). Work that overlaps is trimmed; packing work that starts inside
+// the window is handed to the day's other Unit 3 pick/pack people when there are any.
+function placeFixedBlock(rows, start, end, label) {
+  const out = [];
+  for (const row of rows) {
+    if (row.kind === "note" || row.end <= start || row.start >= end) {
+      out.push({ ...row });
+      continue;
+    }
+    if (row.start < start) out.push({ ...row, end: start });
+    if (row.end > end) out.push({ ...row, start: end });
+  }
+  if (!out.some((row) => row.label === label && row.start === start && row.end === end)) {
+    out.push({ start, end, kind: "work", label });
+  }
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const row of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.kind === row.kind && last.label === row.label && Math.abs(last.end - row.start) < 0.01) {
+      last.end = row.end;
+      continue;
+    }
+    merged.push(row);
+  }
+  return merged;
+}
+
+// Return parcel: 14:30-15:00 on full days, 12:30-13:00 on half days. Packing finishes by the start of that slot.
+function withReturnParcel(rows, half) {
+  const start = half ? 12 * 60 + 30 : 14 * 60 + 30;
+  const end = half ? 13 * 60 : 15 * 60;
+  return placeFixedBlock(rows, start, end, RETURN_PARCEL_LABEL);
+}
+
+// Unit 3 Vendor picking: 11:00-11:45.
+function withVendorPicking(rows) {
+  return placeFixedBlock(rows, 11 * 60, 11 * 60 + 45, VENDOR_PICKING_LABEL);
+}
+
+function stampWhen(rows) {
+  return rows.map((row) => ({
+    ...row,
+    when: row.kind === "note" ? "Note" : compactRange(row.start, row.end),
+  }));
+}
+
 export function dayTimeline(personName, week, dayKey) {
   const parts = personBlocks(personName, week, dayKey);
   const multi = parts.length > 1;
@@ -514,14 +608,16 @@ export function dayTimeline(personName, week, dayKey) {
   rows.sort((a, b) => a.start - b.start || a.end - b.end);
   const kitchen = hasKitchenTask(personName, week, dayKey);
   const vasuFba = hasVasuFba(personName, week, dayKey);
-  if (!kitchen && !vasuFba) return rows;
+  const vendor = hasVendorPicking(personName, week, dayKey);
+  const returns = hasReturnParcel(personName, week, dayKey);
+  if (!kitchen && !vasuFba && !vendor && !returns) return rows;
+  const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
   if (vasuFba) timed = withVasuFba(timed);
-  if (kitchen) timed = withKitchenCleaning(timed, isHalfDay(dayIso(week, dayKey)));
-  return timed.map((row) => ({
-    ...row,
-    when: row.kind === "note" ? "Note" : compactRange(row.start, row.end),
-  }));
+  if (vendor) timed = withVendorPicking(timed);
+  if (returns) timed = withReturnParcel(timed, half);
+  if (kitchen) timed = withKitchenCleaning(timed, half);
+  return stampWhen(timed);
 }
 
 export function morningGridNote(personName, lines, week, dayKey) {
@@ -537,12 +633,16 @@ export function morningGridNote(personName, lines, week, dayKey) {
   const notes = [];
   const kitchen = hasKitchenTask(personName, week, dayKey);
   const vasuFba = hasVasuFba(personName, week, dayKey);
+  const vendor = hasVendorPicking(personName, week, dayKey);
+  const returns = hasReturnParcel(personName, week, dayKey);
   for (const id of siteIds) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(id, dayKey, roles);
     let timed = half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks;
     if (vasuFba) timed = withVasuFba(timed);
+    if (vendor) timed = withVendorPicking(timed);
+    if (returns) timed = withReturnParcel(timed, half);
     if (kitchen) timed = withKitchenCleaning(timed, half);
     const text = timed
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
@@ -550,9 +650,15 @@ export function morningGridNote(personName, lines, week, dayKey) {
     if (!text) continue;
     notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
   }
-  if (!notes.length && (vasuFba || kitchen)) {
+  if (!notes.length && (vasuFba || kitchen || vendor || returns)) {
     const extra = [];
     if (vasuFba) extra.push({ start: 10 * 60 + 30, end: 11 * 60 + 35, kind: "work", label: VASU_FBA_LABEL });
+    if (vendor) extra.push({ start: 11 * 60, end: 11 * 60 + 45, kind: "work", label: VENDOR_PICKING_LABEL });
+    if (returns) {
+      const rs = half ? 12 * 60 + 30 : 14 * 60 + 30;
+      const re = half ? 13 * 60 : 15 * 60;
+      extra.push({ start: rs, end: re, kind: "work", label: RETURN_PARCEL_LABEL });
+    }
     if (kitchen) {
       const start = half ? 12 * 60 + 30 : 15 * 60;
       const end = half ? 13 * 60 : 16 * 60;

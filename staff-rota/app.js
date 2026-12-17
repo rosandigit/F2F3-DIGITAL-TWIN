@@ -111,6 +111,8 @@ app.addEventListener("click", (event) => {
     setIssueLang(button.dataset.lang);
   } else if (action === "retake-issue") {
     retakeIssue();
+  } else if (action === "retake-live") {
+    retakeLive();
   } else if (action === "play-issue") {
     playIssue(button);
   } else if (action === "send-pending") {
@@ -811,7 +813,7 @@ function issuesView(week) {
     .join("");
   const lang = issueLang();
   const canSpeak = speechSupported() || recordingSupported();
-  const mic = canSpeak ? '<button type="button" class="mic" data-action="mic">🎤 Speak / பேசுங்கள்</button>' : "";
+  const mic = canSpeak ? '<div class="mic-row"><button type="button" class="mic" data-action="mic">🎤 Speak / பேசுங்கள்</button><button type="button" class="retake live-retake" data-action="retake-live" hidden>↺ மீண்டும் பதிவு / Retake</button></div>' : "";
   const langButtons = Object.entries(ISSUE_LANGS).map(([code, label]) =>
     '<button type="button" class="lang" data-action="issue-lang" data-lang="' + code + '" aria-pressed="' + (lang === code) + '">' + label + '</button>').join("");
   const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
@@ -840,6 +842,7 @@ function issuesView(week) {
     + '<textarea id="issue-text" rows="4" lang="' + (lang === "ta-IN" ? "ta" : "en") + '" placeholder="' + (lang === "ta-IN" ? "பேசுங்கள் அல்லது தட்டச்சு செய்யுங்கள் / Speak or type" : "Speak or type the problem") + '"></textarea>'
     + mic
     + '<div class="take-review" data-take-review hidden></div>'
+    + (canSpeak ? '<p class="hint mic-after">Stop அழுத்திய பின் கேட்டு சரிபார்க்கலாம் / After Stop you can listen and check</p>' : "")
     + '<p class="hint mic-hint" data-mic-hint>' + (canSpeak ? (speechSupported() ? "Tap Speak, talk, then tap Stop. You can also type." : "Tap Speak to record your voice, then type the problem.") : "Voice is not supported in this browser. Please type.") + '</p>'
     + '</div>'
     + (state.issueError ? '<p class="alert" role="alert">' + esc(state.issueError) + '</p>' : "")
@@ -945,6 +948,24 @@ async function retakeIssue() {
 }
 let micLive = false;
 
+function setLiveRetake(show) {
+  document.querySelectorAll('[data-action="retake-live"]').forEach((item) => { item.hidden = !show; });
+}
+
+// Retake while still recording: throw away this take and the words heard so far, then record again straight away.
+async function retakeLive() {
+  if (pendingStop) { await pendingStop; pendingStop = null; }
+  micLive = false;
+  stopMic();
+  try { await stopRecording(); } catch { /* nothing recorded */ }
+  pendingAudio = null;
+  const field = document.querySelector("#issue-text");
+  if (field) field.value = takeBaseText;
+  setMicIdle();
+  const mic = document.querySelector('[data-action="mic"]');
+  if (mic) toggleMic(mic);
+}
+
 function stopMic() {
   if (recognition) {
     recognition.onend = null;
@@ -1002,6 +1023,7 @@ function toggleMic(button) {
   state.micRestarts = 0;
   button.textContent = "■ Stop";
   button.classList.add("live");
+  setLiveRetake(true);
   try {
     recognition = new Rec();
     recognition.lang = issueLang();
@@ -1022,6 +1044,7 @@ function setMicIdle() {
     item.textContent = "🎤 Speak / பேசுங்கள்";
     item.classList.remove("live");
   });
+  setLiveRetake(false);
 }
 
 async function beginRecording() {
@@ -1049,6 +1072,7 @@ async function toggleRecordOnly(button) {
     if (blob) pendingAudio = blob;
     button.textContent = "🎤 Speak / பேசுங்கள்";
     button.classList.remove("live");
+    setLiveRetake(false);
     showTakeReview(blob);
     return;
   }
@@ -1060,6 +1084,7 @@ async function toggleRecordOnly(button) {
     await startRecording();
     button.textContent = "■ Stop";
     button.classList.add("live");
+    setLiveRetake(true);
     setMicHint("Recording… tap Stop when finished, then type the problem.");
   } catch {
     setMicHint("Microphone not available. Please type the problem.");
