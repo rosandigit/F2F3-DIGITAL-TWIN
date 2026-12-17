@@ -396,6 +396,49 @@ function personBlocks(personName, week, dayKey) {
 }
 
 
+
+function hasVasuFba(personName, week, dayKey) {
+  if (personName !== "Vasu" || dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
+  const site = (week?.sites || []).find((item) => item.id === "f2");
+  if (!site) return false;
+  for (const task of site.tasks) {
+    if (String(task.task || "").trim().toLowerCase() !== "fba") continue;
+    const cell = task.days.find((item) => item.key === dayKey);
+    if (!cell || cell.holiday || cell.off || cell.leave) continue;
+    if ((cell.names || []).includes("Vasu")) return true;
+  }
+  return false;
+}
+
+const VASU_FBA_LABEL = "FBA picking & packing at F2F3";
+
+// Vasu's FBA is 10:30-11:35 (from the FBA log), on full days and half days alike.
+function withVasuFba(rows) {
+  const start = 10 * 60 + 30;
+  const end = 11 * 60 + 35;
+  const out = [];
+  for (const row of rows) {
+    if (row.kind === "note" || row.end <= start || row.start >= end) {
+      out.push({ ...row });
+      continue;
+    }
+    if (row.start < start) out.push({ ...row, end: start });
+    if (row.end > end) out.push({ ...row, start: end });
+  }
+  out.push({ start, end, kind: "work", label: VASU_FBA_LABEL });
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const row of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.kind === row.kind && last.label === row.label && last.end === row.start) {
+      last.end = row.end;
+      continue;
+    }
+    merged.push(row);
+  }
+  return merged;
+}
+
 function hasKitchenTask(personName, week, dayKey) {
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
   const person = (week?.people || []).find((item) => item.name === personName);
@@ -469,8 +512,13 @@ export function dayTimeline(personName, week, dayKey) {
     }
   }
   rows.sort((a, b) => a.start - b.start || a.end - b.end);
-  if (!hasKitchenTask(personName, week, dayKey)) return rows;
-  return withKitchenCleaning(rows, isHalfDay(dayIso(week, dayKey))).map((row) => ({
+  const kitchen = hasKitchenTask(personName, week, dayKey);
+  const vasuFba = hasVasuFba(personName, week, dayKey);
+  if (!kitchen && !vasuFba) return rows;
+  let timed = rows;
+  if (vasuFba) timed = withVasuFba(timed);
+  if (kitchen) timed = withKitchenCleaning(timed, isHalfDay(dayIso(week, dayKey)));
+  return timed.map((row) => ({
     ...row,
     when: row.kind === "note" ? "Note" : compactRange(row.start, row.end),
   }));
@@ -488,11 +536,13 @@ export function morningGridNote(personName, lines, week, dayKey) {
   }
   const notes = [];
   const kitchen = hasKitchenTask(personName, week, dayKey);
+  const vasuFba = hasVasuFba(personName, week, dayKey);
   for (const id of siteIds) {
     const roles = assignRoles(crewByRole(week, id, dayKey)).get(personName);
     if (!roles || !roles.size) continue;
     const blocks = blocksForRoles(id, dayKey, roles);
     let timed = half ? coalesceTimeline(applyHalfDay(blocks), { finishBy: 13 * 60 }) : blocks;
+    if (vasuFba) timed = withVasuFba(timed);
     if (kitchen) timed = withKitchenCleaning(timed, half);
     const text = timed
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
@@ -500,10 +550,16 @@ export function morningGridNote(personName, lines, week, dayKey) {
     if (!text) continue;
     notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
   }
-  if (!notes.length && kitchen) {
-    const start = half ? 12 * 60 + 30 : 15 * 60;
-    const end = half ? 13 * 60 : 16 * 60;
-    notes.push(compactRange(start, end) + " Kitchen cleaning");
+  if (!notes.length && (vasuFba || kitchen)) {
+    const extra = [];
+    if (vasuFba) extra.push({ start: 10 * 60 + 30, end: 11 * 60 + 35, kind: "work", label: VASU_FBA_LABEL });
+    if (kitchen) {
+      const start = half ? 12 * 60 + 30 : 15 * 60;
+      const end = half ? 13 * 60 : 16 * 60;
+      extra.push({ start, end, kind: "work", label: "Kitchen cleaning" });
+    }
+    extra.sort((a, b) => a.start - b.start);
+    notes.push(extra.map((row) => compactRange(row.start, row.end) + " " + row.label).join("\n"));
   }
   return notes.join("\n");
 }
