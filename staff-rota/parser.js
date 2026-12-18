@@ -64,7 +64,7 @@ const GRID_OFF = {
 };
 
 export function parseCsv(text) {
-  const rows = [];
+  let rows = [];
   let row = [];
   let cell = "";
   let quoted = false;
@@ -582,6 +582,160 @@ function withVendorPicking(rows) {
   return placeFixedBlock(rows, 11 * 60, 11 * 60 + 45, VENDOR_PICKING_LABEL);
 }
 
+
+// ---- Unit 3 Others and Unit 3 FBA timelines (from the New UK Warehouse Time 2025 log, Nov-Dec 2026) ----
+// Others log ("O -November 2026", "O -December 2026"), recent weeks:
+//   Mon: 1st picking 7:15-8:30, packing 9:15-12:00, more packing 13:00-14:00, 2nd picking 13:25-14:35, 2nd packing to ~15:20.
+//   Tue-Fri: 1st picking ~7:30-8:30, packing ~8:30/9:00-10:30, 2nd picking ~13:00-13:15, 2nd packing ~13:15-13:45.
+// U3 FBA log ("U3 FBA.Vendor 2026"), December: picking ~9:30-10:30, FBA doing and packing done by ~11:45.
+const M = (h, m = 0) => h * 60 + m;
+
+function othersTemplate(dayKey, half, mondayHeavy) {
+  if (half) {
+    return {
+      morning: [
+        { start: M(7, 30), end: M(8, 30), kind: "work", label: "Others 1st picking" },
+        { start: M(8, 30), end: M(10, 30), kind: "work", label: "Others packing" },
+      ],
+      afternoon: [{ start: M(11, 30), end: M(12, 30), kind: "work", label: "Others 2nd picking & packing" }],
+    };
+  }
+  if (dayKey === "mon" || mondayHeavy) {
+    return {
+      morning: [
+        { start: M(7, 15), end: M(8, 30), kind: "work", label: "Others 1st picking" },
+        { start: M(8, 30), end: M(12), kind: "work", label: "Others packing" },
+      ],
+      afternoon: [
+        { start: M(13), end: M(14), kind: "work", label: "Others packing" },
+        { start: M(14), end: M(14, 30), kind: "work", label: "Others 2nd picking" },
+        { start: M(14, 30), end: M(15), kind: "work", label: "Others 2nd packing" },
+      ],
+    };
+  }
+  if (dayKey === "sun") {
+    return {
+      morning: [
+        { start: M(7, 30), end: M(8, 30), kind: "work", label: "Others 1st picking" },
+        { start: M(8, 30), end: M(10, 30), kind: "work", label: "Others packing" },
+      ],
+      afternoon: [{ start: M(13), end: M(13, 45), kind: "work", label: "Others 2nd picking & packing" }],
+    };
+  }
+  return {
+    morning: [
+      { start: M(7, 30), end: M(8, 30), kind: "work", label: "Others 1st picking" },
+      { start: M(8, 30), end: M(10, 30), kind: "work", label: "Others packing" },
+    ],
+    afternoon: [
+      { start: M(13), end: M(13, 15), kind: "work", label: "Others 2nd picking" },
+      { start: M(13, 15), end: M(13, 45), kind: "work", label: "Others 2nd packing" },
+    ],
+  };
+}
+
+function u3FbaBlock() {
+  return { start: M(10, 30), end: M(11, 45), kind: "work", label: "FBA picking & packing at Unit 3" };
+}
+
+function gridHasTask(personName, week, dayKey, siteId, test) {
+  const site = (week?.sites || []).find((item) => item.id === siteId);
+  if (!site) return false;
+  for (const task of site.tasks) {
+    if (!test(String(task.task || "").trim().toLowerCase())) continue;
+    const cell = task.days.find((item) => item.key === dayKey);
+    if (!cell || cell.holiday || cell.off || cell.leave) continue;
+    if ((cell.names || []).includes(personName)) return true;
+  }
+  return false;
+}
+
+function personLineHas(personName, week, dayKey, test) {
+  const person = (week?.people || []).find((item) => item.name === personName);
+  const day = person?.days.find((item) => item.key === dayKey);
+  return Boolean(day && (day.lines || []).some((line) => {
+    const item = taskLine(line);
+    if (item.sites && /F2/.test(item.sites) && !/Unit 3/.test(item.sites)) return false;
+    return test(item.text.toLowerCase());
+  }));
+}
+
+function othersFbaFlags(personName, week, dayKey) {
+  if (dayKey === "sat" || wholeDayHoliday(week, dayKey) || personOffThatDay(personName, week, dayKey)) return { others: false, fba: false };
+  const isOthers = (t) => /others/.test(t) && !/lamp/.test(t);
+  const isFba = (t) => /\bfba\b/.test(t);
+  const others = gridHasTask(personName, week, dayKey, "u3", isOthers) || personLineHas(personName, week, dayKey, (t) => isOthers(t) && !/f2/.test(t));
+  const fba = gridHasTask(personName, week, dayKey, "u3", isFba) || personLineHas(personName, week, dayKey, (t) => isFba(t) && !/f2/.test(t));
+  return { others, fba };
+}
+
+// 29 Dec carries the Christmas holiday orders, so it follows the Monday Others pattern.
+function isHeavyOthersDay(week, dayKey) {
+  return dayIso(week, dayKey) === "2026-12-29";
+}
+
+function overlapsAny(rows, start, end) {
+  return rows.some((row) => row.kind !== "note" && row.start < end && row.end > start);
+}
+
+function mergeSame(rows) {
+  const sorted = rows.slice().sort((a, b) => a.start - b.start || a.end - b.end);
+  const out = [];
+  for (const row of sorted) {
+    const last = out[out.length - 1];
+    if (last && last.kind === row.kind && last.label === row.label && row.kind !== "note" && Math.abs(last.end - row.start) < 0.01) {
+      last.end = row.end;
+      continue;
+    }
+    out.push({ ...row });
+  }
+  return out;
+}
+
+// Add Others / Unit 3 FBA blocks for this person. Returns rows without fixed-time tasks applied yet.
+function withOthersFba(rows, personName, week, dayKey) {
+  const flags = othersFbaFlags(personName, week, dayKey);
+  if (!flags.others && !flags.fba) return { rows, applied: false };
+  const half = isHalfDay(dayIso(week, dayKey));
+  const timedCore = rows.some((row) => row.kind !== "note");
+  let out = rows.map((row) => ({ ...row }));
+  if (!timedCore) {
+    if (flags.others) {
+      const t = othersTemplate(dayKey, half, isHeavyOthersDay(week, dayKey));
+      out.push(...t.morning, ...t.afternoon);
+    }
+    if (flags.fba) out.push(u3FbaBlock());
+    if (!half && out.some((r) => r.start < M(12) && r.kind !== "note") && out.some((r) => r.start >= M(12, 30) && r.kind !== "note")) {
+      out.push({ start: M(12), end: M(12, 30), kind: "break", label: "Break" });
+    }
+    return { rows: mergeSame(out), applied: true };
+  }
+  // Person already has a timed day (Computer 1/2 or Packing): fit Others/FBA only where the day is free,
+  // and never take time from Computer/Packing work.
+  const finish = half ? M(13) : M(15);
+  const tryPlace = (start, end, label) => {
+    if (end > finish && !(half && end <= M(13))) return false;
+    if (!half && start < M(12, 30) && end > M(12)) return false;
+    if (overlapsAny(out, start, end)) return false;
+    out.push({ start, end, kind: "work", label });
+    return true;
+  };
+  if (flags.fba) {
+    const f = u3FbaBlock();
+    if (!tryPlace(f.start, f.end, f.label)) {
+      // look for any free 60 minutes between 9:00 and finish
+      for (let s = M(9); s + 60 <= finish; s += 15) {
+        if (tryPlace(s, s + 60, f.label)) break;
+      }
+    }
+  }
+  if (flags.others) {
+    const t = othersTemplate(dayKey, half, isHeavyOthersDay(week, dayKey));
+    for (const b of [...t.morning, ...t.afternoon]) tryPlace(b.start, b.end, b.label);
+  }
+  return { rows: mergeSame(out), applied: true };
+}
+
 function stampWhen(rows) {
   return rows.map((row) => ({
     ...row,
@@ -592,7 +746,7 @@ function stampWhen(rows) {
 export function dayTimeline(personName, week, dayKey) {
   const parts = personBlocks(personName, week, dayKey);
   const multi = parts.length > 1;
-  const rows = [];
+  let rows = [];
   for (const { site, blocks } of parts) {
     for (const block of blocks) {
       const kind = block.kind === "note" ? "note" : block.kind === "break" || /^break$/i.test(block.label) ? "break" : "work";
@@ -610,7 +764,9 @@ export function dayTimeline(personName, week, dayKey) {
   const vasuFba = hasVasuFba(personName, week, dayKey);
   const vendor = hasVendorPicking(personName, week, dayKey);
   const returns = hasReturnParcel(personName, week, dayKey);
-  if (!kitchen && !vasuFba && !vendor && !returns) return rows;
+  const extra = withOthersFba(rows, personName, week, dayKey);
+  rows = extra.rows;
+  if (!kitchen && !vasuFba && !vendor && !returns) return extra.applied ? stampWhen(rows) : rows;
   const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
   if (vasuFba) timed = withVasuFba(timed);
@@ -649,6 +805,14 @@ export function morningGridNote(personName, lines, week, dayKey) {
       .join("\n");
     if (!text) continue;
     notes.push(siteIds.length > 1 ? `${id === "u3" ? "Unit 3" : "F2&F3"}\n${text}` : text);
+  }
+  const flagsOF = othersFbaFlags(personName, week, dayKey);
+  if (flagsOF.others || flagsOF.fba) {
+    if (!notes.length) {
+      return dayTimeline(personName, week, dayKey)
+        .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
+        .join("\n");
+    }
   }
   if (!notes.length && (vasuFba || kitchen || vendor || returns)) {
     const extra = [];

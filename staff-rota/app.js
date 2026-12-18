@@ -28,11 +28,11 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js";
+} from "./parser.js?v=othersfba";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml } from "./forecast.js";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=othersfba";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js";
+import { rangeFromTab } from "./parser.js?v=othersfba";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -543,7 +543,8 @@ function siteBlock(site, key, week) {
     ? checklistHtml({ iso, siteId: site.id, siteLabel: site.label, compact: true })
     : "";
   const expected = expectCardHtml({ iso, siteId: site.id, dayKey: key, people: crewCount(week, site.id, key) });
-  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${expected}${ticks}${body}</section>`;
+  const taskForecast = iso ? taskForecastHtml(iso, site.id) : "";
+  return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${expected}${taskForecast}${ticks}${body}</section>`;
 }
 
 function crewCount(week, siteId, dayKey) {
