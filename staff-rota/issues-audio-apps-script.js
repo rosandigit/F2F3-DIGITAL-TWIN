@@ -27,10 +27,90 @@ function setupFolder() {
 
 function doGet(e) {
   var params = (e && e.parameter) || {};
+  var payload;
   if (params.action === "backfill") {
-    return json({ ok: true, linked: backfillRecordingLinks() });
+    payload = { ok: true, linked: backfillRecordingLinks() };
+  } else if (params.action === "taskTicks") {
+    payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
+  } else {
+    payload = { ok: true, service: "LEDSone staff issue recordings" };
   }
-  return json({ ok: true, service: "LEDSone staff issue recordings" });
+  var callback = String(params.callback || "");
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(callback)) {
+    return ContentService
+      .createTextOutput(callback + "(" + JSON.stringify(payload) + ")")
+      .setMimeType(ContentService.MimeType.JAVASCRIPT);
+  }
+  return json(payload);
+}
+
+// ---- Task ticks ("Done" in My tasks) ----
+// Tab "Task ticks" in the responses sheet. One row per tick or untick; the latest row per
+// Name + Date + Site + Task is the current state. Rows are never deleted by the script.
+var TASK_TICKS_TAB = "Task ticks";
+var TASK_TICKS_HEADER = ["Timestamp (Sri Lanka)", "Name", "Date", "Week", "Site", "Task", "Status", "Ticked at (UK)", "Note"];
+
+function taskTicksSheet() {
+  var book = SpreadsheetApp.openById(RESPONSES_SHEET_ID);
+  var sheet = book.getSheetByName(TASK_TICKS_TAB);
+  if (!sheet) {
+    sheet = book.insertSheet(TASK_TICKS_TAB);
+    sheet.appendRow(TASK_TICKS_HEADER);
+    sheet.getRange(1, 1, 1, TASK_TICKS_HEADER.length).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function saveTaskTick(body) {
+  var name = String(body.name || "").trim();
+  var date = String(body.date || "").trim();
+  var task = String(body.task || "").trim();
+  if (!name || !date || !task) throw new Error("Missing tick fields");
+  var now = new Date();
+  taskTicksSheet().appendRow([
+    String(body.tickedAtLk || Utilities.formatDate(now, "Asia/Colombo", "yyyy-MM-dd HH:mm")),
+    name,
+    date,
+    String(body.week || "").trim(),
+    String(body.site || "").trim(),
+    task,
+    body.done === false || body.done === "false" ? "Unticked" : "Done",
+    String(body.tickedAtUk || Utilities.formatDate(now, "Europe/London", "yyyy-MM-dd HH:mm")),
+    String(body.test || "").trim() === "TEST" ? "TEST" : "",
+  ]);
+  return json({ ok: true });
+}
+
+function cellText(value, format) {
+  if (Object.prototype.toString.call(value) === "[object Date]") {
+    return Utilities.formatDate(value, "Europe/London", format);
+  }
+  return String(value == null ? "" : value).trim();
+}
+
+function latestTaskTicks(name) {
+  var sheet = SpreadsheetApp.openById(RESPONSES_SHEET_ID).getSheetByName(TASK_TICKS_TAB);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, TASK_TICKS_HEADER.length).getValues();
+  var latest = {};
+  for (var i = 0; i < rows.length; i++) {
+    var rowName = String(rows[i][1] || "").trim();
+    if (!rowName) continue;
+    if (name && rowName !== name) continue;
+    var item = {
+      name: rowName,
+      date: cellText(rows[i][2], "yyyy-MM-dd"),
+      week: String(rows[i][3] || "").trim(),
+      site: String(rows[i][4] || "").trim(),
+      task: String(rows[i][5] || "").trim(),
+      status: String(rows[i][6] || "Done").trim() || "Done",
+      tickedAtLk: cellText(rows[i][0], "yyyy-MM-dd HH:mm"),
+      tickedAtUk: cellText(rows[i][7], "yyyy-MM-dd HH:mm"),
+    };
+    latest[[item.name, item.date, item.site, item.task].join("|")] = item;
+  }
+  return Object.keys(latest).map(function (key) { return latest[key]; });
 }
 
 function doPost(e) {
@@ -38,6 +118,7 @@ function doPost(e) {
   lock.waitLock(25000);
   try {
     var body = parseBody(e);
+    if (body.action === "taskTick") return saveTaskTick(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");

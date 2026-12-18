@@ -33,6 +33,35 @@ import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourie
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
+import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=login1";
+
+const LOGIN_KEY = "ledsone-rota-login";
+const login = { user: null, picked: "", error: "" };
+
+function readSavedLogin() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LOGIN_KEY) || "null");
+    const account = saved && LOGIN_ACCOUNTS.find((item) => item.name === saved.name && item.role === saved.role);
+    return account ? { name: account.name, role: account.role, person: account.person } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isStaff() {
+  return Boolean(login.user && login.user.role === "staff");
+}
+
+function isAdmin() {
+  return Boolean(login.user && login.user.role === "admin");
+}
+
+function applyLogin() {
+  if (isStaff()) {
+    state.person = login.user.person || login.user.name;
+    if (state.view === "day" || state.view === "week" || state.view === "summary") state.view = "tasks";
+  }
+}
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -68,10 +97,39 @@ app.addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
+  if (!login.user && !["login-key", "login-clear", "login-back"].includes(action)) return;
+  if (action === "login-key") {
+    const input = document.querySelector("#login-password");
+    if (input && input.value.length < 12) input.value += button.dataset.key;
+    return;
+  } else if (action === "login-clear") {
+    const input = document.querySelector("#login-password");
+    if (input) { input.value = input.value.slice(0, -1); input.focus(); }
+    return;
+  } else if (action === "login-back") {
+    login.picked = "";
+    login.error = "";
+    renderLogin();
+    return;
+  } else if (action === "logout") {
+    localStorage.removeItem(LOGIN_KEY);
+    login.user = null;
+    login.picked = "";
+    login.error = "";
+    state.person = "";
+    state.view = "tasks";
+    renderLogin();
+    return;
+  }
+  if (isStaff()) {
+    if (action === "view" && !["tasks", "issues"].includes(button.dataset.view)) return;
+    if (["person", "change", "pdf", "grid", "day"].includes(action)) return;
+  }
   if (action === "view") {
     stopMic();
     stopRecording().catch(() => {});
     state.view = button.dataset.view;
+    if (state.view === "summary") syncTaskTicks();
     if (state.view === "issues") {
       state.issueSaved = false;
       state.issueError = "";
@@ -105,7 +163,11 @@ app.addEventListener("click", (event) => {
     state.weekGrid = grid;
     localStorage.setItem(GRID_KEY, grid);
     render();
+  } else if (action === "summary-clear-date") {
+    state.summaryDate = "";
+    render({ keepScroll: true });
   } else if (action === "refresh") {
+    syncTaskTicks();
     refresh();
   } else if (action === "save-issue") {
     saveIssue();
@@ -128,30 +190,107 @@ app.addEventListener("click", (event) => {
   }
 });
 
-  window.addEventListener("online", () => { retryQueuedFormIssues(); });
+  window.addEventListener("online", () => { retryQueuedFormIssues(); flushTaskQueue().then(() => syncTaskTicks()); });
+
+app.addEventListener("change", (event) => {
+  const box = event.target.closest("[data-task-tick]");
+  if (box) {
+    toggleTaskTick(box.dataset, box.checked);
+    return;
+  }
+  const filter = event.target.closest("[data-summary]");
+  if (filter && isAdmin()) {
+    if (filter.dataset.summary === "week") state.summaryWeek = filter.value;
+    else state.summaryDate = filter.value;
+    render({ keepScroll: true });
+  }
+});
 
   boot();
 
 async function boot() {
-  state.person = localStorage.getItem(NAME_KEY) || "";
-  const saved = localStorage.getItem(WEEK_KEY);
+  login.user = readSavedLogin();
+  if (!login.user) {
+    renderLogin();
+    return;
+  }
+  await startApp();
+}
+
+async function startApp() {
+  state.person = isStaff() ? (login.user.person || login.user.name) : (localStorage.getItem(NAME_KEY) || "");
   try {
-    let week = saved ? await loadTab(saved, { fresh: true }) : null;
-    if (!week) week = await loadTab(DEFAULT_TAB, { fresh: true });
-    if (!week) {
-      showSnapshot();
-      return;
-    }
-    markSource(week);
+    await loadRollingWeeks(true);
     retryQueuedFormIssues();
-    state.weeks = [week];
-    if (week.fromSnapshot) addSnapshotWeeks();
-    state.tab = week.tabName;
-    chooseDay(week);
     render();
-    discover();
+    syncTaskTicks();
   } catch {
     showSnapshot();
+  }
+}
+
+// Rolling weeks: the current week (UK date, Monday-Sunday) plus the next 2 weeks.
+// Past weeks are never shown. A week whose tab does not exist yet is shown greyed "Not ready yet".
+function addDaysIso(iso, days) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function mondayOfIso(iso) {
+  const d = new Date(iso + "T00:00:00Z");
+  const shift = (d.getUTCDay() + 6) % 7;
+  return addDaysIso(iso, -shift);
+}
+
+function tabDate(iso) {
+  const [y, m, d] = iso.split("-");
+  return d + "." + m + "." + y;
+}
+
+function rollingSlots() {
+  const monday = mondayOfIso(londonTodayIso());
+  return [0, 1, 2].map((i) => {
+    const startIso = addDaysIso(monday, i * 7);
+    const endIso = addDaysIso(startIso, 6);
+    const base = "Week " + tabDate(startIso) + " - " + tabDate(endIso);
+    return { startIso, endIso, base, draft: base + " (DRAFT)", plain: base, week: null };
+  });
+}
+
+async function loadSlot(slot, fresh) {
+  let week = null;
+  try {
+    week = await loadTab(slot.draft, { fresh });
+    if (!week) week = await loadTab(slot.plain, { fresh });
+  } catch {
+    week = null;
+  }
+  slot.week = week || null;
+  return slot.week;
+}
+
+async function loadRollingWeeks(preferCurrent) {
+  const previous = state.slotStart;
+  const slots = rollingSlots();
+  await Promise.all(slots.map((slot) => loadSlot(slot, true)));
+  state.slots = slots;
+  state.weeks = slots.filter((slot) => slot.week).map((slot) => slot.week);
+  let chosen = preferCurrent ? null : slots.find((slot) => slot.startIso === previous);
+  if (preferCurrent || !chosen) chosen = slots[0];
+  else if (!chosen.week) chosen = slots.find((slot) => slot.week) || slots[0];
+  state.slotStart = chosen.startIso;
+  state.tab = chosen.week ? chosen.week.tabName : "";
+  if (chosen.week) {
+    markSource(chosen.week);
+    chooseDay(chosen.week);
+  } else {
+    state.sample = false;
+    state.message = "";
+  }
+  if (state.weeks.length && state.weeks.every((w) => w.fromSnapshot)) {
+    state.sample = true;
+    state.message = "Sheet not shared yet";
   }
 }
 
@@ -228,6 +367,12 @@ async function discover() {
 }
 
 async function selectWeek(tabName) {
+  if (state.slots) {
+    const slot = state.slots.find((item) => item.draft === tabName || item.plain === tabName || (item.week && item.week.tabName === tabName));
+    if (!slot || !slot.week) return;
+    state.slotStart = slot.startIso;
+    tabName = slot.week.tabName;
+  }
   state.tab = tabName;
   localStorage.setItem(WEEK_KEY, tabName);
   render({ keepScroll: true });
@@ -251,6 +396,13 @@ async function refresh() {
   render({ keepScroll: true });
   cache.clear();
   discoverGen += 1;
+  if (state.slots) {
+    await loadRollingWeeks(false);
+    retryQueuedFormIssues();
+    state.refreshing = false;
+    render({ keepScroll: true });
+    return;
+  }
   try {
     const week = await loadTab(state.tab, { fresh: true });
     if (!week) throw new Error("missing");
@@ -352,6 +504,10 @@ function jsonpRows(name) {
 }
 
 function currentWeek() {
+  if (state.slots) {
+    const slot = state.slots.find((item) => item.startIso === state.slotStart) || state.slots[0];
+    return slot.week || { tabName: slot.base, startIso: slot.startIso, endIso: slot.endIso, people: [], sites: [], notReady: true };
+  }
   return state.weeks.find((week) => week.tabName === state.tab) || state.weeks[0];
 }
 
@@ -361,7 +517,90 @@ function chooseDay(week) {
   state.dayKey = match?.key || "mon";
 }
 
+
+function renderLogin() {
+  const names = LOGIN_ACCOUNTS.map((item) => item.name);
+  if (!login.picked) {
+    app.innerHTML = `
+      <main class="wrap login">
+        <h1>LEDSone Staff Rota</h1>
+        <h2>Log in</h2>
+        <p class="hint">Choose your name</p>
+        <div class="name-grid login-names">
+          ${names.map((name) => `<button type="button" class="login-name" data-login-name="${attr(name)}">${esc(name)}</button>`).join("")}
+        </div>
+      </main>`;
+    return;
+  }
+  const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  app.innerHTML = `
+    <main class="wrap login">
+      <h1>LEDSone Staff Rota</h1>
+      <h2>Log in</h2>
+      <p class="login-who"><strong>${esc(login.picked)}</strong> <button type="button" class="text-btn" data-action="login-back">Change name</button></p>
+      <form class="login-form" data-login-form autocomplete="off">
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" aria-label="Password">
+        <div class="pin-pad" role="group" aria-label="Number pad">
+          ${keys.map((key) => `<button type="button" class="pin-key" data-action="login-key" data-key="${key}">${key}</button>`).join("")}
+          <button type="button" class="pin-key pin-alt" data-action="login-clear" aria-label="Delete">⌫</button>
+          <button type="button" class="pin-key" data-action="login-key" data-key="0">0</button>
+          <button type="submit" class="pin-key pin-go">Log in</button>
+        </div>
+        ${login.error ? `<p class="alert" role="alert">${esc(login.error)}</p>` : ""}
+      </form>
+    </main>`;
+  const input = document.querySelector("#login-password");
+  if (input) input.focus();
+}
+
+async function submitLogin() {
+  const input = document.querySelector("#login-password");
+  const password = input ? input.value.trim() : "";
+  if (!password) {
+    login.error = "Enter your password";
+    renderLogin();
+    return;
+  }
+  let user = null;
+  try {
+    user = await checkLogin(login.picked, password);
+  } catch {
+    user = null;
+  }
+  if (!user) {
+    login.error = "Wrong password. Try again.";
+    renderLogin();
+    return;
+  }
+  login.user = user;
+  login.error = "";
+  login.picked = "";
+  localStorage.setItem(LOGIN_KEY, JSON.stringify({ name: user.name, role: user.role }));
+  app.innerHTML = `<p class="loading">Loading rota…</p>`;
+  await startApp();
+}
+
+app.addEventListener("click", (event) => {
+  const pick = event.target.closest("[data-login-name]");
+  if (!pick || login.user) return;
+  login.picked = pick.dataset.loginName;
+  login.error = "";
+  renderLogin();
+});
+
+app.addEventListener("submit", (event) => {
+  if (!event.target.matches("[data-login-form]")) return;
+  event.preventDefault();
+  submitLogin();
+});
+
 function render({ keepScroll = false } = {}) {
+  if (!login.user) {
+    renderLogin();
+    return;
+  }
+  applyLogin();
   const y = keepScroll ? window.scrollY : 0;
   const week = currentWeek();
   if (!week) {
@@ -375,14 +614,16 @@ function render({ keepScroll = false } = {}) {
         <div class="bar-actions">
           <button type="button" class="ghost" data-action="view" data-view="issues" aria-pressed="${state.view === "issues"}">Issues</button>
           <button type="button" class="ghost" data-action="refresh">${state.refreshing ? "Loading…" : "Refresh"}</button>
+          <button type="button" class="ghost" data-action="logout">Log out</button>
         </div>
       </div>
       <div class="wrap tools">
         <div class="weeks" role="group" aria-label="Week">${weekButtons(week)}</div>
         <div class="switch" role="tablist" aria-label="View">
           ${viewButton("tasks", "My tasks")}
-          ${viewButton("day", "Day")}
-          ${viewButton("week", "Week")}
+          ${isStaff() ? "" : viewButton("day", "Day")}
+          ${isStaff() ? "" : viewButton("week", "Week")}
+          ${isAdmin() ? viewButton("summary", "Summary") : ""}
         </div>
       </div>
     </header>
@@ -393,7 +634,7 @@ function render({ keepScroll = false } = {}) {
         ${week.draft ? `<span class="draft">Draft</span>` : ""}
       </div>
       ${week.note ? `<p class="note">${esc(week.note)}</p>` : ""}
-      ${viewBody(week)}
+      ${week.notReady && !(state.view === "summary" && isAdmin()) ? `<p class="state">Not ready yet</p>` : viewBody(week)}
     </main>
   `;
   window.scrollTo(0, y);
@@ -401,6 +642,18 @@ function render({ keepScroll = false } = {}) {
 }
 
 function weekButtons(selected) {
+  if (state.slots) {
+    return state.slots
+      .map((slot) => {
+        const label = weekButtonLabel(slot.base);
+        if (!slot.week) {
+          return `<button type="button" class="chip not-ready" disabled aria-disabled="true">${esc(label)}<span class="not-ready-note">Not ready yet</span></button>`;
+        }
+        const pressed = slot.startIso === state.slotStart;
+        return `<button type="button" class="chip" data-action="week" data-tab="${attr(slot.week.tabName)}" aria-pressed="${pressed}">${esc(label)}</button>`;
+      })
+      .join("");
+  }
   return state.weeks
     .map((week) => {
       const pressed = week.tabName === selected.tabName;
@@ -415,14 +668,17 @@ function viewButton(view, label) {
 }
 
 function viewBody(week) {
+  if (isStaff() && (state.view === "day" || state.view === "week" || state.view === "summary")) state.view = "tasks";
   if (state.view === "day") return dayView(week);
   if (state.view === "week") return weekView(week);
   if (state.view === "issues") return issuesView(week);
+  if (state.view === "summary" && isAdmin()) return summaryView();
   return tasksView(week);
 }
 
 function tasksView(week) {
   const person = week.people.find((item) => item.name === state.person);
+  if (!person && isStaff()) return '<section class="picker"><h3>' + esc(state.person) + '</h3><p class="hint">You are not on this week.</p></section>';
   if (!person) return namePicker(week);
   const info = dayOffInfo(person.dayOff);
   const cards = personCards(person, week);
@@ -434,7 +690,7 @@ function tasksView(week) {
           <h3>${esc(person.name)}</h3>
           <p class="sites">${esc(formatSites(person.sitesText) || "Site not set")}</p>
         </div>
-        <button type="button" class="text-btn" data-action="change">Change name</button>
+        ${isStaff() ? "" : `<button type="button" class="text-btn" data-action="change">Change name</button>`}
       </div>
       ${offNames.length ? `<p class="summary"><span>Day off</span> ${esc(offNames.join(", "))}</p>` : ""}
       ${info.notes.map((note) => `<p class="summary holiday-note">${esc(note)}</p>`).join("")}
@@ -483,7 +739,7 @@ function dayCard(day, offKeys, today, week, personName) {
   else if (kind === "leave") body = `<p class="state">Leave</p>`;
   else if (kind === "empty" && !times) body = `<p class="state">No task</p>`;
   else if (kind === "empty") body = times;
-  else body = `<ul class="lines">${day.lines.map((line) => lineItem(line)).join("")}</ul>${times}`;
+  else body = `<ul class="lines">${day.lines.map((line) => lineItem(line, week, day, personName)).join("")}</ul>${times}`;
   const todayMark = day.iso === today ? `<span class="today-mark">Today</span>` : "";
   const half = isHalfDay(day.iso) && kind !== "holiday" && kind !== "off" && kind !== "leave"
     ? `<p class="half-badge">Half day – finish 1 PM</p>`
@@ -534,11 +790,15 @@ function timelineHtml(rows, heading = "") {
   return `${title}<ul class="timeline">${rows.map((row) => `<li class="${esc(row.kind)}"><span class="t-when">${esc(row.when)}</span><span class="t-what">${esc(row.label)}</span></li>`).join("")}</ul>`;
 }
 
-function lineItem(line) {
+function lineItem(line, week, day, personName) {
   const item = taskLine(line);
-  if (!item.sites) return `<li>${esc(item.text)}</li>`;
   const tone = item.sites.includes("Unit 3") && item.sites.includes("F2&F3") ? "both" : item.sites.includes("F2") ? "f2" : "u3";
-  return `<li><span class="badge ${tone}">${esc(item.sites)}</span> ${esc(item.text)}</li>`;
+  const label = (item.sites ? `<span class="badge ${tone}">${esc(item.sites)}</span> ` : "") + esc(item.text);
+  if (!week || !day || !personName || !item.text || /^(LEAVE|HOLIDAY|OFF)$/i.test(item.text)) return `<li>${label}</li>`;
+  const done = taskDone(personName, day.iso, item.sites || "", item.text);
+  const editable = canTickFor(personName);
+  const tick = `<label class="task-tick ${done ? "is-done" : ""}"><input type="checkbox" data-task-tick data-name="${attr(personName)}" data-date="${attr(day.iso)}" data-week="${attr(weekLabelOf(week))}" data-site="${attr(item.sites || "")}" data-task="${attr(item.text)}" ${done ? "checked" : ""} ${editable ? "" : "disabled"}><span>Done</span></label>`;
+  return `<li class="task-line ${done ? "done" : ""}"><span class="task-text">${label}</span>${tick}</li>`;
 }
 
 function dayView(week) {
@@ -938,7 +1198,9 @@ function issuesView(week) {
     + '<h3>Report a problem</h3>'
     + storeNote
     + '<label for="issue-name">Name</label>'
-    + '<select id="issue-name">' + options + '</select>'
+    + (isStaff()
+      ? '<input id="issue-name" type="text" value="' + attr(login.user.person || login.user.name) + '" readonly aria-readonly="true">'
+      : '<select id="issue-name">' + options + '</select>')
     + '<label for="issue-date">Date</label>'
     + '<input id="issue-date" type="date" value="' + attr(londonTodayIso()) + '">'
     + '<label for="issue-site">Site</label>'
@@ -962,15 +1224,21 @@ function issuesView(week) {
     + (state.issueSaved ? '<p class="saved" role="status">' + esc(state.issueSaved) + '</p>' : "")
     + '<button type="button" class="save" data-action="save-issue">Send</button>'
     + '<div class="history-head"><h3>Issue history</h3>'
-    + (readLocalIssues().length ? '<button type="button" class="clear-all" data-action="clear-issues">Clear all</button>' : "")
+    + (visibleIssues().length ? '<button type="button" class="clear-all" data-action="clear-issues">Clear all</button>' : "")
     + '</div>'
     + '<div data-issue-list>' + issueListHtml() + '</div>'
     + '</section>';
 }
 
+function visibleIssues() {
+  if (!isStaff()) return state.issues;
+  const me = login.user.person || login.user.name;
+  return state.issues.filter((issue) => issue.name === me);
+}
+
 function issueListHtml() {
-  return state.issues.length
-    ? '<ul class="issue-list">' + state.issues.map(issueItem).join("") + '</ul>'
+  return visibleIssues().length
+    ? '<ul class="issue-list">' + visibleIssues().map(issueItem).join("") + '</ul>'
     : '<p class="hint">No issues yet.</p>';
 }
 
@@ -1018,12 +1286,15 @@ async function deleteIssue(id) {
 }
 
 async function clearIssues() {
-  const issues = readLocalIssues();
+  const all = readLocalIssues();
+  const me = isStaff() ? (login.user.person || login.user.name) : "";
+  const issues = isStaff() ? all.filter((item) => item.name === me) : all;
+  const keep = isStaff() ? all.filter((item) => item.name !== me) : [];
   if (!issues.length) return;
   const queued = issues.some(isQueued);
   const text = "Delete all?" + PHONE_NOTE + (queued ? QUEUE_NOTE : "");
   if (!window.confirm(text)) return;
-  writeLocalIssues([]);
+  writeLocalIssues(keep);
   for (const item of issues) {
     if (item.hasAudio) { try { await deleteAudio(item.id); } catch { /* ignore */ } }
   }
@@ -1650,4 +1921,241 @@ function esc(value) {
 
 function attr(value) {
   return esc(value);
+}
+
+
+// ---- Task ticks ("Done") -------------------------------------------------
+const TASK_TICKS_KEY = "ledsone-rota-task-ticks";
+const TASK_TICK_QUEUE_KEY = "ledsone-rota-task-tick-queue";
+const TASK_TEST_KEY = "ledsone-rota-task-test";
+let taskTickSyncing = false;
+
+function readJson(key, fallback) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || "null");
+    return value == null ? fallback : value;
+  } catch {
+    return fallback;
+  }
+}
+
+function taskKey(name, iso, site, task) {
+  return [name, iso, site || "", task].map((part) => String(part || "").trim()).join("|");
+}
+
+function readTaskTicks() {
+  const value = readJson(TASK_TICKS_KEY, {});
+  return value && typeof value === "object" ? value : {};
+}
+
+function taskDone(name, iso, site, task) {
+  const entry = readTaskTicks()[taskKey(name, iso, site, task)];
+  return Boolean(entry && entry.done);
+}
+
+function readTaskQueue() {
+  const value = readJson(TASK_TICK_QUEUE_KEY, []);
+  return Array.isArray(value) ? value : [];
+}
+
+function stampIn(zone) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).formatToParts(new Date());
+  const get = (type) => (parts.find((part) => part.type === type) || {}).value || "";
+  return get("year") + "-" + get("month") + "-" + get("day") + " " + get("hour") + ":" + get("minute");
+}
+
+function weekLabelOf(week) {
+  return String(week.tabName || "").replace(/^Week\s*/i, "").replace(/\s*\(DRAFT\)\s*$/i, "").trim();
+}
+
+function loginPerson() {
+  return login.user ? (login.user.person || login.user.name) : "";
+}
+
+function canTickFor(personName) {
+  return Boolean(login.user) && loginPerson() === personName;
+}
+
+function toggleTaskTick(data, done) {
+  const name = data.name || "";
+  if (!canTickFor(name)) return;
+  const ticks = readTaskTicks();
+  const key = taskKey(name, data.date, data.site, data.task);
+  ticks[key] = { done, at: Date.now() };
+  localStorage.setItem(TASK_TICKS_KEY, JSON.stringify(ticks));
+  const queue = readTaskQueue().filter((item) => item.key !== key);
+  queue.push({
+    key,
+    action: "taskTick",
+    name,
+    date: data.date || "",
+    week: data.week || "",
+    site: data.site || "",
+    task: data.task || "",
+    done,
+    tickedAtLk: stampIn("Asia/Colombo"),
+    tickedAtUk: stampIn("Europe/London"),
+    test: localStorage.getItem(TASK_TEST_KEY) === "1" ? "TEST" : "",
+  });
+  localStorage.setItem(TASK_TICK_QUEUE_KEY, JSON.stringify(queue));
+  render({ keepScroll: true });
+  flushTaskQueue();
+}
+
+async function flushTaskQueue() {
+  const url = (ISSUES_AUDIO_URL || "").trim();
+  if (!url || navigator.onLine === false) return;
+  let queue = readTaskQueue();
+  while (queue.length) {
+    const item = queue[0];
+    try {
+      await fetch(url, {
+        method: "POST",
+        mode: "no-cors",
+        cache: "no-store",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(item),
+      });
+    } catch {
+      return;
+    }
+    queue = readTaskQueue();
+    const index = queue.findIndex((entry) => entry.key === item.key && entry.tickedAtLk === item.tickedAtLk && entry.done === item.done);
+    if (index >= 0) queue.splice(index, 1);
+    localStorage.setItem(TASK_TICK_QUEUE_KEY, JSON.stringify(queue));
+  }
+}
+
+function fetchJsonp(params) {
+  const url = (ISSUES_AUDIO_URL || "").trim();
+  if (!url) return Promise.reject(new Error("no url"));
+  return new Promise((resolve, reject) => {
+    const cb = "rotaTicks" + Math.random().toString(36).slice(2);
+    const script = document.createElement("script");
+    const timer = setTimeout(() => { cleanup(); reject(new Error("timeout")); }, 20000);
+    function cleanup() {
+      clearTimeout(timer);
+      delete window[cb];
+      script.remove();
+    }
+    window[cb] = (data) => { cleanup(); resolve(data); };
+    script.onerror = () => { cleanup(); reject(new Error("load")); };
+    const query = new URLSearchParams({ ...params, callback: cb, t: String(Date.now()) });
+    script.src = url + "?" + query.toString();
+    document.head.appendChild(script);
+  });
+}
+
+// Latest state per task from the sheet. Pending local changes win until they are sent.
+async function syncTaskTicks() {
+  if (taskTickSyncing || !(ISSUES_AUDIO_URL || "").trim()) return;
+  taskTickSyncing = true;
+  try {
+    await flushTaskQueue();
+    const data = await fetchJsonp({ action: "taskTicks" });
+    if (!data || !data.ok || !Array.isArray(data.ticks)) return;
+    const pending = new Set(readTaskQueue().map((item) => item.key));
+    const ticks = readTaskTicks();
+    const before = JSON.stringify(ticks);
+    const seen = new Set();
+    for (const row of data.ticks) {
+      const key = taskKey(row.name, row.date, row.site, row.task);
+      seen.add(key);
+      if (pending.has(key)) continue;
+      ticks[key] = { done: row.status !== "Unticked", at: 0, name: row.name, date: row.date, week: row.week, site: row.site, task: row.task };
+    }
+    for (const key of Object.keys(ticks)) {
+      if (!seen.has(key) && !pending.has(key) && ticks[key].at === 0) delete ticks[key];
+    }
+    const after = JSON.stringify(ticks);
+    if (after !== before) {
+      localStorage.setItem(TASK_TICKS_KEY, after);
+      if (state.view === "tasks" || state.view === "summary") render({ keepScroll: true });
+    }
+    state.taskTicksLoaded = true;
+  } catch {
+    /* offline or web app not updated yet: keep device ticks */
+  } finally {
+    taskTickSyncing = false;
+  }
+}
+
+function assignedTasks(week, person, onlyIso) {
+  const info = dayOffInfo(person.dayOff);
+  const byKey = new Map(person.days.map((day) => [day.key, day]));
+  const saturday = saturdayDay(week.startIso);
+  if (saturday) byKey.set("sat", saturday);
+  const out = [];
+  for (const key of DAY_ORDER) {
+    if (!byKey.has(key)) continue;
+    const day = byKey.get(key);
+    const kind = personDayKind(day, week, info.keys);
+    if (kind === "holiday" || kind === "off" || kind === "leave" || kind === "empty") continue;
+    if (onlyIso && day.iso !== onlyIso) continue;
+    for (const line of day.lines || []) {
+      const item = taskLine(line);
+      if (!item.text || /^(LEAVE|HOLIDAY|OFF)$/i.test(item.text)) continue;
+      out.push({ name: person.name, iso: day.iso, label: day.label, site: item.sites || "", task: item.text });
+    }
+  }
+  return out;
+}
+
+// ---- Admin Summary --------------------------------------------------------
+function summarySlots() {
+  return (state.slots || []).filter((slot) => slot.week);
+}
+
+function summaryView() {
+  if (!isAdmin()) return "";
+  const slots = summarySlots();
+  if (!state.summaryWeek || !slots.some((slot) => slot.startIso === state.summaryWeek)) {
+    const current = slots.find((slot) => slot.startIso === state.slotStart) || slots[0];
+    state.summaryWeek = current ? current.startIso : "";
+  }
+  const slot = slots.find((item) => item.startIso === state.summaryWeek);
+  const date = state.summaryDate || "";
+  const weekOptions = slots.map((item) => `<option value="${attr(item.startIso)}" ${item.startIso === state.summaryWeek ? "selected" : ""}>${esc(weekButtonLabel(item.base))}</option>`).join("");
+  const minDate = slots.length ? slots[0].startIso : "";
+  const maxDate = slots.length ? slots[slots.length - 1].endIso : "";
+  let body = `<p class="hint">No week is ready yet.</p>`;
+  if (slot) {
+    const week = slot.week;
+    const outside = date && (date < slot.startIso || date > slot.endIso);
+    if (outside) body = `<p class="hint">That date is not in the selected week.</p>`;
+    else {
+      const people = [...week.people].sort((a, b) => a.name.localeCompare(b.name));
+      let totalAll = 0;
+      let doneAll = 0;
+      const rows = people.map((person) => {
+        const tasks = assignedTasks(week, person, date || "");
+        if (!tasks.length) return "";
+        const done = tasks.filter((task) => taskDone(task.name, task.iso, task.site, task.task)).length;
+        totalAll += tasks.length;
+        doneAll += done;
+        const missing = tasks.filter((task) => !taskDone(task.name, task.iso, task.site, task.task));
+        const list = missing.length
+          ? `<ul class="missing-list">${missing.map((task) => `<li>${date ? "" : `<span class="missing-day">${esc(task.label)}</span> `}${task.site ? `<span class="badge">${esc(task.site)}</span> ` : ""}${esc(task.task)}</li>`).join("")}</ul>`
+          : `<p class="all-done">All done</p>`;
+        return `<article class="summary-person ${missing.length ? "" : "complete"}"><div class="summary-person-head"><h4>${esc(person.name)}</h4><span class="done-count">${done} / ${tasks.length} done</span></div>${missing.length ? `<p class="missing-title">Not ticked</p>` : ""}${list}</article>`;
+      }).join("");
+      body = `<p class="summary-total">${doneAll} / ${totalAll} tasks done${date ? " on " + esc(date) : " this week"}</p>${rows || `<p class="hint">No tasks assigned.</p>`}`;
+    }
+  }
+  const queued = readTaskQueue().length;
+  return `<section class="summary-view">
+    <h3>Summary</h3>
+    <div class="summary-filters">
+      <label for="summary-week">Week</label>
+      <select id="summary-week" data-summary="week">${weekOptions}</select>
+      <label for="summary-date">Date</label>
+      <input id="summary-date" type="date" data-summary="date" value="${attr(date)}" min="${attr(minDate)}" max="${attr(maxDate)}">
+      ${date ? `<button type="button" class="text-btn" data-action="summary-clear-date">Show whole week</button>` : ""}
+    </div>
+    ${state.taskTicksLoaded ? "" : `<p class="hint">Loading ticks…</p>`}
+    ${queued ? `<p class="hint">${queued} tick change(s) on this device not sent yet.</p>` : ""}
+    ${body}
+  </section>`;
 }

@@ -502,3 +502,42 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 .delete-issue { margin-left: auto; }
 
 .timeline-title { margin: 10px 0 4px; font-weight: 800; color: #1f3a5f; font-size: 0.95rem; }
+
+/* Login screen */
+.login { max-width: 420px; margin: 0 auto; padding: 20px 16px 40px; text-align: center; }
+.login h1 { font-size: 1.3rem; margin: 8px 0 4px; }
+.login h2 { font-size: 1.15rem; margin: 12px 0 6px; }
+.login-names { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
+.login-name { min-height: 52px; font-size: 1.05rem; border-radius: 12px; }
+.login-who { margin: 8px 0 12px; font-size: 1.05rem; }
+.login-form label { display: block; font-weight: 600; margin-bottom: 6px; }
+#login-password { width: 100%; max-width: 280px; font-size: 1.6rem; letter-spacing: 0.4em; text-align: center; padding: 10px; border: 2px solid #94a3b8; border-radius: 12px; }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 300px; margin: 14px auto 0; }
+.pin-key { min-height: 62px; font-size: 1.5rem; border-radius: 14px; border: 1px solid #cbd5e1; background: #f8fafc; }
+.pin-key:active { background: #e2e8f0; }
+.pin-go { background: #1d4ed8; color: #fff; font-size: 1.1rem; font-weight: 700; }
+.pin-alt { font-size: 1.3rem; }
+.chip.not-ready { opacity: 0.55; background: #e5e7eb; color: #6b7280; cursor: default; }
+.chip .not-ready-note { display: block; font-size: 0.7rem; }
+
+/* Task ticks */
+.lines li.task-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.task-line .task-text { flex: 1; }
+.task-tick { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 0.9rem; white-space: nowrap; background: #fff; }
+.task-tick input { width: 22px; height: 22px; margin: 0; }
+.task-tick.is-done { background: #dcfce7; border-color: #16a34a; color: #166534; }
+.task-line.done .task-text { text-decoration: line-through; color: #6b7280; }
+
+/* Admin summary */
+.summary-filters { display: grid; gap: 6px; margin: 8px 0 14px; }
+.summary-filters select, .summary-filters input { font-size: 1rem; padding: 10px; border-radius: 10px; border: 1px solid #cbd5e1; width: 100%; }
+.summary-total { font-weight: 700; }
+.summary-person { border: 1px solid #e5e7eb; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: #fff; }
+.summary-person.complete { border-color: #86efac; background: #f0fdf4; }
+.summary-person-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.summary-person-head h4 { margin: 0; font-size: 1.05rem; }
+.done-count { font-size: 0.9rem; color: #475569; }
+.missing-title { margin: 6px 0 2px; font-size: 0.85rem; color: #b91c1c; font-weight: 600; }
+.missing-list { margin: 0; padding-left: 18px; }
+.missing-day { display: inline-block; min-width: 5.5em; color: #475569; }
+.all-done { margin: 6px 0 0; color: #166534; font-weight: 600; }
