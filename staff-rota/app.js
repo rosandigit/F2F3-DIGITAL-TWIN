@@ -28,11 +28,11 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=fbarows";
+} from "./parser.js?v=labels2";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=othersfba";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=fbarows";
+import { rangeFromTab } from "./parser.js?v=labels2";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";

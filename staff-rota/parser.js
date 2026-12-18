@@ -591,7 +591,7 @@ function withVendorPicking(rows) {
 const FBA_PICK_RATE = 0.3653;
 const FBA_PACK_RATE = 1.1125;
 const round5 = (x) => Math.max(5, Math.round(x / 5) * 5);
-const isProtectedRow = (r) => r.kind === "break" || /kitchen|return parcel|vendor picking|manifest|count parcels|check hold orders|fill boxes|tidy|print labels|^pick orders$|break/i.test(String(r.label || ""));
+const isProtectedRow = (r) => r.kind === "break" || /kitchen|return parcel|vendor picking|manifest|count parcels|check hold orders|fill boxes|tidy|print labels|print remaining shipping labels|^pick orders$|break/i.test(String(r.label || ""));
 
 function layPieces(rows, pieces, from, finish, half) {
   const timed = rows.filter((r) => r.kind !== "note");
@@ -708,7 +708,7 @@ function addMissingFbaOthers(rows, personName, week, dayKey) {
     const probe = layPieces(rows, [{ mins: 10000, label: "probe" }], st, finish, half);
     return 10000 - probe.short;
   };
-  const morning = rows.filter((r) => r.kind !== "note" && /print labels|finish printing|check hold orders/i.test(r.label) && r.end <= M(12)).map((r) => r.end);
+  const morning = rows.filter((r) => r.kind !== "note" && /print labels|finish printing|print remaining shipping labels|check hold orders/i.test(r.label) && r.end <= M(12)).map((r) => r.end);
   const earliest = morning.length ? Math.max(M(9, 30), Math.min(from, ...morning)) : Math.min(from, M(9, 45));
   let st = from;
   while (st > earliest && capacity(st) < need) st -= 5;
@@ -893,7 +893,7 @@ function plainLabel(label) {
   }
   const rules = [
     [/^Picking$/, "Pick orders"],
-    [/^Label printing – print labels for each packlist \(Single, 2 to 4, 5 to 15, Except\) as soon as it is packed(, and prepare the courier labels)?$/, "Print labels as each packlist is packed"],
+    [/^Label printing – print labels for each packlist \(Single, 2 to 4, 5 to 15, Except\) as soon as it is packed(, and prepare the courier labels)?$/, "Print shipping labels for packed orders"],
     [/^Finish label printing and check hold orders by \d+:\d+$/, "Finish printing labels and check hold orders"],
     [/^Pack the Single packlist( until \d+:\d+)?$/, "Pack Single orders"],
     [/^Pack 2 to 4$/, "Pack 2 to 4 item orders"],
@@ -940,7 +940,7 @@ function plainLabel(label) {
 // One action per row: combined labels become separate rows with the same time.
 const ACTION_SPLITS = {
   "Finish printing labels and check hold orders": [
-    "Finish printing labels",
+    "Print remaining shipping labels",
     "Check hold orders"
   ],
   "Royal Mail manifest, count parcels, check hold orders": [
