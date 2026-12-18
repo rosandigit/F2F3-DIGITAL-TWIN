@@ -33,7 +33,7 @@ import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourie
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
-import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=labels30";
+import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };

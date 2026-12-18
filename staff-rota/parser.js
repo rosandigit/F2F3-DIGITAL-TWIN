@@ -1505,23 +1505,8 @@ function withShortLabels(rows, personName, week, dayKey) {
   const timed = rows.filter((r) => r.kind !== "note").sort((a, b) => a.start - b.start);
   const notes = rows.filter((r) => r.kind === "note");
 
-  if (site === "f2") {
-    // F2&F3 had no label row: add 30 min of label printing right after 1st picking and move the
-    // morning courier rows after it 30 min later (Lamp Shade & Others gives up the time).
-    const pick = timed.find((r) => /^pick orders$/i.test(r.label));
-    if (!pick || timed.some((r) => r.label === LABEL_MAIN)) return rows;
-    const at = pick.end;
-    const lamp = timed.find((r) => r.start >= at && /lamp shade & others/i.test(r.label));
-    if (!lamp || lamp.start - at < 30) return rows;
-    const out = timed.map((r) => {
-      if (r.start >= at - 1e-6 && r.end <= lamp.start + 1e-6) return shiftRow(r, 30);
-      if (r === lamp) return { ...r, start: r.start + 30 };
-      return { ...r };
-    });
-    out.push({ start: at, end: at + 30, kind: "work", label: LABEL_MAIN });
-    const movedNotes = notes.map((n) => (n.start >= at - 1e-6 && n.start < lamp.start - 1e-6 ? shiftRow(n, 30) : n));
-    return [...out, ...movedNotes].sort((a, b) => a.start - b.start || a.end - b.end);
-  }
+  // F2&F3 has no label printing task: never add one there.
+  if (site === "f2") return rows;
 
   const label = timed.find((r) => r.label === LABEL_MAIN);
   if (!label) return rows;
