@@ -69,22 +69,29 @@ function saveTaskTick(body) {
   if (!name || !date || !task) throw new Error("Missing tick fields");
   var now = new Date();
   taskTicksSheet().appendRow([
-    String(body.tickedAtLk || Utilities.formatDate(now, "Asia/Colombo", "yyyy-MM-dd HH:mm")),
+    asText(body.tickedAtLk || Utilities.formatDate(now, "Asia/Colombo", "yyyy-MM-dd HH:mm")),
     name,
-    date,
+    asText(date),
     String(body.week || "").trim(),
     String(body.site || "").trim(),
     task,
     body.done === false || body.done === "false" ? "Unticked" : "Done",
-    String(body.tickedAtUk || Utilities.formatDate(now, "Europe/London", "yyyy-MM-dd HH:mm")),
+    asText(body.tickedAtUk || Utilities.formatDate(now, "Europe/London", "yyyy-MM-dd HH:mm")),
     String(body.test || "").trim() === "TEST" ? "TEST" : "",
   ]);
   return json({ ok: true });
 }
 
+// Store date/time text with a leading apostrophe so Sheets keeps it as plain text.
+function asText(value) {
+  var text = String(value || "").trim().replace(/^'+/, "");
+  return text ? "'" + text : "";
+}
+
 function cellText(value, format) {
   if (Object.prototype.toString.call(value) === "[object Date]") {
-    return Utilities.formatDate(value, "Europe/London", format);
+    // Date cells are midnight in the spreadsheet time zone (Asia/Colombo); formatting in London shows the day before.
+    return Utilities.formatDate(value, SpreadsheetApp.openById(RESPONSES_SHEET_ID).getSpreadsheetTimeZone(), format);
   }
   return String(value == null ? "" : value).trim();
 }

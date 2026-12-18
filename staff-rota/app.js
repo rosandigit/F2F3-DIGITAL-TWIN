@@ -33,7 +33,7 @@ import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourie
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
-import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=login2";
+import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=login3";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -277,8 +277,7 @@ async function loadRollingWeeks(preferCurrent) {
   state.slots = slots;
   state.weeks = slots.filter((slot) => slot.week).map((slot) => slot.week);
   let chosen = preferCurrent ? null : slots.find((slot) => slot.startIso === previous);
-  if (preferCurrent || !chosen) chosen = slots[0];
-  else if (!chosen.week) chosen = slots.find((slot) => slot.week) || slots[0];
+  if (!chosen || !chosen.week) chosen = slots.find((slot) => slot.week) || slots[0];
   state.slotStart = chosen.startIso;
   state.tab = chosen.week ? chosen.week.tabName : "";
   if (chosen.week) {
@@ -1990,13 +1989,15 @@ function toggleTaskTick(data, done) {
     key,
     action: "taskTick",
     name,
-    date: data.date || "",
+    // Leading apostrophe keeps these as plain text in the sheet (its time zone is Sri Lanka,
+    // and the web app reads date cells back shifted to the day before).
+    date: data.date ? "'" + data.date : "",
     week: data.week || "",
     site: data.site || "",
     task: data.task || "",
     done,
-    tickedAtLk: stampIn("Asia/Colombo"),
-    tickedAtUk: stampIn("Europe/London"),
+    tickedAtLk: "'" + stampIn("Asia/Colombo"),
+    tickedAtUk: "'" + stampIn("Europe/London"),
     test: localStorage.getItem(TASK_TEST_KEY) === "1" ? "TEST" : "",
   });
   localStorage.setItem(TASK_TICK_QUEUE_KEY, JSON.stringify(queue));
