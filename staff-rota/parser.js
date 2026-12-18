@@ -1,3 +1,4 @@
+import { TASK_FORECAST } from "./forecast.js";
 import { applyHalfDay, assignRoles, blocksForRoles, coalesceTimeline, compactRange, courierSentence, hoursPlan, sitePlanText } from "./timetable.js";
 
 const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -583,6 +584,139 @@ function withVendorPicking(rows) {
 }
 
 
+
+// ---- Separate "FBA picking" / "FBA packing" rows, and Others rows on combined days ----
+// Rates from the U3 FBA.Vendor 2026 log (Sep-Dec 2026): picking about 0.365 min/order,
+// FBA doing + packing about 1.113 min/order. Rounded to 5 minutes.
+const FBA_PICK_RATE = 0.3653;
+const FBA_PACK_RATE = 1.1125;
+const round5 = (x) => Math.max(5, Math.round(x / 5) * 5);
+const isProtectedRow = (r) => r.kind === "break" || /kitchen|return parcel|vendor picking|manifest|count parcels|check hold orders|fill boxes|tidy|print labels|^pick orders$|break/i.test(String(r.label || ""));
+
+function layPieces(rows, pieces, from, finish, half) {
+  const timed = rows.filter((r) => r.kind !== "note");
+  const notes = rows.filter((r) => r.kind === "note");
+  const blocked = [];
+  if (!half) blocked.push([M(12), M(12, 30)]);
+  for (const r of timed) if (isProtectedRow(r)) blocked.push([r.start, r.end]);
+  const segs = [];
+  const cuts = [...new Set(blocked.flat())].filter((x) => x > from && x < finish).sort((a, b) => a - b);
+  const bounds = [from, ...cuts, finish];
+  for (let i = 0; i < bounds.length - 1; i++) {
+    const a = bounds[i], b = bounds[i + 1];
+    if (b - a < 1e-6) continue;
+    if (blocked.some(([s, e]) => s <= a + 1e-6 && e >= b - 1e-6)) continue;
+    segs.push([a, b]);
+  }
+  const placed = [];
+  let si = 0, pos = segs.length ? segs[0][0] : finish;
+  const queue = pieces.map((p) => ({ ...p }));
+  for (const piece of queue) {
+    let left = piece.mins;
+    while (left > 1e-6 && si < segs.length) {
+      const [a, b] = segs[si];
+      if (pos < a) pos = a;
+      const take = Math.min(left, b - pos);
+      if (take > 1e-6) { placed.push({ start: pos, end: pos + take, label: piece.label }); pos += take; left -= take; }
+      if (pos >= b - 1e-6) { si++; if (si < segs.length) pos = segs[si][0]; }
+    }
+    piece.short = left;
+  }
+  const merged = [];
+  for (const p of placed) {
+    const last = merged[merged.length - 1];
+    if (last && last.label === p.label && Math.abs(last.end - p.start) < 1e-6) last.end = p.end;
+    else merged.push({ ...p });
+  }
+  let out = timed.map((r) => ({ ...r }));
+  for (const p of merged) {
+    const next = [];
+    for (const r of out) {
+      if (r.kind === "break" || r.end <= p.start + 1e-6 || r.start >= p.end - 1e-6) { next.push(r); continue; }
+      if (r.start < p.start - 1e-6) next.push({ ...r, end: p.start });
+      if (r.end > p.end + 1e-6) next.push({ ...r, start: p.end });
+    }
+    out = next;
+  }
+  for (const p of merged) out.push({ start: p.start, end: p.end, kind: "work", label: p.label });
+  out = out.filter((r) => r.kind === "note" || r.end - r.start > 0.5);
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const short = queue.reduce((s, p) => s + (p.short || 0), 0);
+  // Keep each note right after the timed row it followed.
+  const withNotes = [...out];
+  for (const n of notes) {
+    const idx = rows.indexOf(n);
+    let at = 0;
+    for (let k = idx - 1; k >= 0; k--) {
+      const prev = rows[k];
+      if (prev.kind === "note") continue;
+      const j = withNotes.findIndex((r) => r.label === prev.label && r.start <= prev.start + 1e-6 && r.end >= prev.end - 1e-6);
+      const j2 = j >= 0 ? j : withNotes.map((r) => r.label).lastIndexOf(prev.label);
+      at = j2 >= 0 ? j2 + 1 : withNotes.length;
+      break;
+    }
+    while (at < withNotes.length && withNotes[at].kind === "note" && rows.indexOf(withNotes[at]) < idx) at++;
+    withNotes.splice(at, 0, n);
+  }
+  return { rows: withNotes, short, placed: merged };
+}
+
+function splitExistingFba(rows, iso, half) {
+  const fc = TASK_FORECAST[iso];
+  const fbaRows = rows.filter((r) => /FBA/.test(r.label) && /Unit 3/.test(r.label));
+  if (!fbaRows.length || !fc || !fc.fba) return { rows, applied: false };
+  const pick = round5(fc.fba * FBA_PICK_RATE), pack = round5(fc.fba * FBA_PACK_RATE);
+  const start = Math.min(...fbaRows.map((r) => r.start));
+  const rest = rows.filter((r) => !fbaRows.includes(r));
+  const finish = half ? M(13) : M(15);
+  const pieces = [{ mins: pick, label: "FBA picking" }, { mins: pack, label: "FBA packing" }];
+  let st = start;
+  // If the FBA work would spill past the break, start a little earlier when the time before is free.
+  if (!half && start + pick + pack > M(12) && start + pick + pack <= M(12, 30) + (start + pick + pack - M(12))) {
+    const want = start - (start + pick + pack - M(12));
+    const busy = rest.some((r) => r.kind !== "note" && isProtectedRow(r) && r.start < start - 1e-6 && r.end > want + 1e-6);
+    if (!busy && want >= M(9, 30)) st = want;
+  }
+  const res = layPieces(rest, pieces, st, finish, half);
+  return { rows: res.rows, applied: true };
+}
+
+function addMissingFbaOthers(rows, personName, week, dayKey) {
+  const flags = othersFbaFlags(personName, week, dayKey);
+  if (!flags.fba) return rows;
+  if (!rows.some((r) => r.kind !== "note")) return rows;
+  const iso = dayIso(week, dayKey);
+  const half = isHalfDay(iso);
+  const finish = half ? M(13) : M(15);
+  const hasFba = rows.some((r) => /FBA/i.test(r.label));
+  const hasOthers = rows.some((r) => /Others orders/.test(r.label));
+  if (hasFba) return rows;
+  const pieces = [];
+  let from = M(10, 30);
+  const dayLines = (((week?.people || []).find((x) => x.name === personName) || {}).days || []).find((d) => d.key === dayKey);
+  const lineOthers = Boolean(dayLines && (dayLines.lines || []).some((l) => /others/i.test(l) && !/lamp/i.test(l)));
+  const gridOthers = gridHasTask(personName, week, dayKey, "u3", (t) => /others/.test(t) && !/lamp/.test(t) && !/fba/.test(t));
+  const addOthers = (lineOthers || gridOthers) && !hasOthers;
+  if (addOthers) { pieces.push({ mins: 15, label: "Pick Others orders (1st round)" }); from = M(10, 15); }
+  const fc = TASK_FORECAST[iso];
+  const n = fc && fc.fba ? fc.fba : 0;
+  pieces.push({ mins: n ? round5(n * FBA_PICK_RATE) : 30, label: "FBA picking" });
+  pieces.push({ mins: n ? round5(n * FBA_PACK_RATE) : 45, label: "FBA packing" });
+  if (addOthers) pieces.push({ mins: 20, label: "Pack Others orders" });
+  const need = pieces.reduce((a, p) => a + p.mins, 0);
+  const capacity = (st) => {
+    const probe = layPieces(rows, [{ mins: 10000, label: "probe" }], st, finish, half);
+    return 10000 - probe.short;
+  };
+  const morning = rows.filter((r) => r.kind !== "note" && /print labels|finish printing|check hold orders/i.test(r.label) && r.end <= M(12)).map((r) => r.end);
+  const earliest = morning.length ? Math.max(M(9, 30), Math.min(from, ...morning)) : Math.min(from, M(9, 45));
+  let st = from;
+  while (st > earliest && capacity(st) < need) st -= 5;
+  // Avoid a short FBA tail after the break: start earlier when that keeps it before 12:00.
+  if (!half && need > M(12) - st && need <= M(12) - earliest && capacity(M(12) - need) >= need) st = Math.min(st, M(12) - need);
+  return layPieces(rows, pieces, st, finish, half).rows;
+}
+
 // ---- Unit 3 Others and Unit 3 FBA timelines (from the New UK Warehouse Time 2025 log, Nov-Dec 2026) ----
 // Others log ("O -November 2026", "O -December 2026"), recent weeks:
 //   Mon: 1st picking 7:15-8:30, packing 9:15-12:00, more packing 13:00-14:00, 2nd picking 13:25-14:35, 2nd packing to ~15:20.
@@ -891,18 +1025,57 @@ function splitActions(label) {
 
 export function plainTimelineRows(rows) {
   const out = [];
-  for (const row of rows) {
-    for (const label of splitActions(plainLabel(row.label))) {
+  for (let row of rows) {
+    const labels = splitActions(plainLabel(row.label));
+    // Several actions written in one row: give each its own slice of that row's time, in order.
+    const span = row.end - row.start;
+    const base = row.start;
+    const origEnd = row.end;
+    const canSplit = row.kind !== "note" && labels.length > 1 && span >= 0.05 * labels.length - 1e-9;
+    labels.forEach((label, i) => {
+    if (canSplit) {
+      const st = base + (span * i) / labels.length;
+      const en = i === labels.length - 1 ? origEnd : base + (span * (i + 1)) / labels.length;
+      row = { ...row, start: st, end: en, when: compactRange(st, en) };
+    }
     const last = out[out.length - 1];
     if (last && last.kind === row.kind && last.label === label && row.kind !== "note" && Math.abs(last.end - row.start) < 0.01) {
       last.end = row.end;
       last.when = compactRange(last.start, last.end);
-      continue;
+      return;
     }
     out.push({ ...row, label });
-    }
+    });
   }
-  return out;
+  return sequenceOverlaps(out);
+}
+
+/** No two timed rows may overlap. Rows that overlap are kept in time order and laid end to end
+ *  across the time they covered, each keeping its share of that time. */
+function sequenceOverlaps(rows) {
+  const work = rows.map((r, i) => ({ r, i })).filter((x) => x.r.kind !== "note");
+  work.sort((a, b) => a.r.start - b.r.start || a.r.end - b.r.end || a.i - b.i);
+  const groups = [];
+  for (const x of work) {
+    const g = groups[groups.length - 1];
+    if (g && x.r.start < g.end - 1e-9) { g.items.push(x); g.end = Math.max(g.end, x.r.end); }
+    else groups.push({ items: [x], end: x.r.end });
+  }
+  for (const g of groups) {
+    if (g.items.length < 2) continue;
+    const start = g.items[0].r.start;
+    const total = g.items.reduce((s, x) => s + (x.r.end - x.r.start), 0) || 1;
+    const span = g.end - start;
+    let t = start;
+    g.items.forEach((x, k) => {
+      const en = k === g.items.length - 1 ? g.end : t + (span * (x.r.end - x.r.start)) / total;
+      x.r = { ...x.r, start: t, end: en, when: compactRange(t, en) };
+      t = en;
+    });
+  }
+  const repl = new Map();
+  for (const g of groups) for (const x of g.items) repl.set(x.i, x.r);
+  return rows.map((r, i) => (repl.has(i) ? repl.get(i) : r));
 }
 
 export function dayTimeline(personName, week, dayKey) {
@@ -928,14 +1101,23 @@ export function dayTimeline(personName, week, dayKey) {
   const returns = hasReturnParcel(personName, week, dayKey);
   const extra = withOthersFba(rows, personName, week, dayKey);
   rows = extra.rows;
-  if (!kitchen && !vasuFba && !vendor && !returns) return plainTimelineRows(extra.applied ? stampWhen(rows) : rows);
+  if (!kitchen && !vasuFba && !vendor && !returns) {
+    let plain = plainTimelineRows(extra.applied ? stampWhen(rows) : rows);
+    plain = splitExistingFba(plain, dayIso(week, dayKey), isHalfDay(dayIso(week, dayKey))).rows;
+    plain = addMissingFbaOthers(plain, personName, week, dayKey);
+    return stampWhen(sequenceOverlaps(plain));
+  }
   const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
   if (vasuFba) timed = withVasuFba(timed);
   if (vendor) timed = withVendorPicking(timed);
   if (returns) timed = withReturnParcel(timed, half);
   if (kitchen) timed = withKitchenCleaning(timed, half);
-  return plainTimelineRows(stampWhen(timed));
+  let plain = plainTimelineRows(stampWhen(timed));
+  const halfD = isHalfDay(dayIso(week, dayKey));
+  plain = splitExistingFba(plain, dayIso(week, dayKey), halfD).rows;
+  plain = addMissingFbaOthers(plain, personName, week, dayKey);
+  return stampWhen(sequenceOverlaps(plain));
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {
