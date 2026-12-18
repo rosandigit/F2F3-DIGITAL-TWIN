@@ -1,5 +1,5 @@
-import { DEFAULT_TAB, ISSUES_SCRIPT_URL, ISSUES_FORM_URL, ISSUES_FORM_FIELDS, ISSUES_FORM_SOURCE, SHEET_ID } from "./config.js?v=form";
-import { blobToBase64, deleteAudio, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js?v=english";
+import { DEFAULT_TAB, ISSUES_SCRIPT_URL, ISSUES_FORM_URL, ISSUES_FORM_FIELDS, ISSUES_FORM_SOURCE, ISSUES_AUDIO_URL, SHEET_ID } from "./config.js?v=audio";
+import { blobToBase64, deleteAudio, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js?v=audio";
 import { SNAPSHOT_TABS } from "./snapshot.js";
 import {
   DAY_FULL,
@@ -28,11 +28,11 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=english";
+} from "./parser.js?v=audio";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=othersfba";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=english";
+import { rangeFromTab } from "./parser.js?v=audio";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -925,12 +925,14 @@ function issuesView(week) {
   const langButtons = Object.entries(ISSUE_LANGS).map(([code, label]) =>
     '<button type="button" class="lang" data-action="issue-lang" data-lang="' + code + '" aria-pressed="' + (lang === code) + '">' + label + '</button>').join("");
   const central = issuesCentral();
-  const pending = readLocalIssues().filter((item) => central && item.sent === false).length;
+  const pending = readLocalIssues().filter((item) => central && (item.sent === false || (item.audioQueued && item.audioSent === false))).length;
   let storeNote = central
     ? (pending ? '<p class="hint">' + pending + ' issue' + (pending === 1 ? "" : "s") + ' not sent yet. <button type="button" class="link-btn" data-action="send-pending">Send now</button></p>' : "")
     : '<p class="hint">Kept on this phone only.</p>';
   if (issuesFormActive()) {
-    storeNote = '<p class="hint">Sent to the office. Voice recording stays on this phone.</p>' + storeNote;
+    storeNote = issuesAudioActive()
+      ? '<p class="hint">Sent to the office with the recording.</p>' + storeNote
+      : '<p class="hint">Sent to the office. Voice recording stays on this phone.</p>' + storeNote;
   }
   return '<section class="issues">'
     + '<h3>Report a problem</h3>'
@@ -977,7 +979,7 @@ function issueItem(issue) {
   const zone = issue.timestampUk ? " UK" : " Sri Lanka";
   const lang = issue.language ? langLabel(issue.language) : "Typed";
   const central = issuesCentral();
-  const where = central ? (issue.sent === false ? (issue.formQueued ? "Saved, will send" : "Not sent yet") : "Sent") : "On this phone";
+  const where = central ? (issue.sent === false ? (issue.formQueued ? "Saved, will send" : "Not sent yet") : (issue.audioQueued && issue.audioSent === false ? "Sent · Recording not sent, will retry" : (issue.audioSent ? "Sent with recording" : "Sent"))) : "On this phone";
   const play = issue.hasAudio || issue.audioUrl
     ? '<button type="button" class="play" data-action="play-issue" data-id="' + attr(issue.id) + '"' + (issue.audioUrl ? ' data-url="' + attr(issue.audioUrl) + '"' : "") + '>▶ Play</button>'
     : '<span class="meta">No recording</span>';
@@ -995,7 +997,7 @@ const QUEUE_NOTE = " It is not sent yet; it will also be removed from the send q
 const PHONE_NOTE = " This removes it only from this phone's history.";
 
 function isQueued(issue) {
-  return Boolean(issue && issue.sent === false && (issue.formQueued || issuesCentral()));
+  return Boolean(issue && ((issue.sent === false && (issue.formQueued || issuesCentral())) || (issue.audioQueued && issue.audioSent === false)));
 }
 
 function refreshIssueList() {
@@ -1448,6 +1450,18 @@ async function saveIssue() {
     } catch {
       state.issueSaved = "Saved, will send";
     }
+    if (blob && issuesAudioActive()) {
+      saved.audioQueued = true;
+      saved.audioSent = false;
+      try {
+        await postAudioToScript(saved, blob);
+        saved.audioSent = true;
+        saved.audioQueued = false;
+        if (saved.sent) state.issueSaved = "Sent with recording";
+      } catch {
+        if (saved.sent) state.issueSaved = "Sent. Recording not sent, will retry";
+      }
+    }
   } else if (Boolean((ISSUES_SCRIPT_URL || "").trim())) {
     try {
       const result = await postIssue(saved, blob);
@@ -1467,6 +1481,10 @@ async function saveIssue() {
 
 function issuesFormActive() {
   return Boolean((ISSUES_FORM_URL || "").trim());
+}
+
+function issuesAudioActive() {
+  return Boolean((ISSUES_AUDIO_URL || "").trim());
 }
 
 function issuesCentral() {
@@ -1504,24 +1522,65 @@ async function postIssueToForm(item) {
   await fetch(ISSUES_FORM_URL, { method: "POST", mode: "no-cors", body });
 }
 
+async function postAudioToScript(item, blob) {
+  if (navigator.onLine === false) throw new Error("offline");
+  const audioUrl = (ISSUES_AUDIO_URL || "").trim();
+  if (!audioUrl) throw new Error("no audio endpoint");
+  const audioBase64 = await blobToBase64(blob);
+  if (!audioBase64) throw new Error("empty audio");
+  const mime = String(blob.type || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const payload = {
+    issueId: item.id || "",
+    audioBase64,
+    audioMime: mime,
+    audioExt: extFor(mime),
+    name: item.name || "",
+    date: item.date || "",
+    site: item.site || "",
+    timestampUk: item.timestampUk || "",
+  };
+  // Simple text/plain POST with mode "no-cors" avoids CORS preflight and Apps Script 302 redirect blocks on mobile Safari/Chrome.
+  await fetch(audioUrl, {
+    method: "POST",
+    mode: "no-cors",
+    cache: "no-store",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(payload),
+  });
+}
+
 let formRetryRunning = false;
 async function retryQueuedFormIssues() {
   if (!issuesFormActive() || formRetryRunning || navigator.onLine === false) return;
-  const queued = readLocalIssues().filter((item) => item.formQueued && item.sent === false);
-  if (!queued.length) return;
+  const list = readLocalIssues();
+  const queuedText = list.filter((item) => item.formQueued && item.sent === false);
+  const queuedAudio = issuesAudioActive()
+    ? list.filter((item) => item.audioQueued && item.audioSent === false && item.hasAudio)
+    : [];
+  if (!queuedText.length && !queuedAudio.length) return;
   formRetryRunning = true;
-  const done = new Set();
+  const textDone = new Set();
+  const audioDone = new Set();
   try {
-    for (const item of queued) {
-      try { await postIssueToForm(item); done.add(item.id); } catch { /* stay queued */ }
+    for (const item of queuedText) {
+      try { await postIssueToForm(item); textDone.add(item.id); } catch { /* stay queued */ }
+    }
+    for (const item of queuedAudio) {
+      try {
+        const blob = await getAudio(item.id);
+        if (!blob) continue;
+        await postAudioToScript(item, blob);
+        audioDone.add(item.id);
+      } catch { /* stay queued */ }
     }
   } finally {
     formRetryRunning = false;
   }
-  if (!done.size) return;
+  if (!textDone.size && !audioDone.size) return;
   const issues = readLocalIssues();
   for (const item of issues) {
-    if (done.has(item.id)) { item.sent = true; item.formQueued = false; }
+    if (textDone.has(item.id)) { item.sent = true; item.formQueued = false; }
+    if (audioDone.has(item.id)) { item.audioSent = true; item.audioQueued = false; }
   }
   writeLocalIssues(issues);
   state.issues = issues;
@@ -1531,13 +1590,27 @@ async function retryQueuedFormIssues() {
 async function sendPendingIssues() {
   const issues = readLocalIssues();
   for (const item of issues) {
-    if (item.sent !== false) continue;
+    const needText = item.sent === false;
+    const needAudio = issuesAudioActive() && item.audioQueued && item.audioSent === false && item.hasAudio;
+    if (!needText && !needAudio) continue;
     if (issuesFormActive()) {
-      try {
-        await postIssueToForm(item);
-        item.sent = true;
-        item.formQueued = false;
-      } catch { /* keep queued */ }
+      if (needText) {
+        try {
+          await postIssueToForm(item);
+          item.sent = true;
+          item.formQueued = false;
+        } catch { /* keep queued */ }
+      }
+      if (needAudio) {
+        try {
+          const blob = await getAudio(item.id);
+          if (blob) {
+            await postAudioToScript(item, blob);
+            item.audioSent = true;
+            item.audioQueued = false;
+          }
+        } catch { /* keep queued */ }
+      }
       continue;
     }
     let blob = null;

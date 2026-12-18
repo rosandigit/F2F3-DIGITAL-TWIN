@@ -20,3 +20,7 @@ export const ISSUES_FORM_FIELDS = {
   source: "entry.525706179",
 };
 export const ISSUES_FORM_SOURCE = "staff-rota page";
+
+// Apps Script web app that uploads issue voice recordings to Google Drive and links them in column M of the responses sheet.
+// Deployed by manoranjanidigitweblanka@gmail.com ("Execute as: Me", "Who has access: Anyone").
+export const ISSUES_AUDIO_URL = "https://script.google.com/macros/s/AKfycbzN4itVjPPO04uyEANSxQm9II5SunggJrSffMl4eG8QlLrU_QzF5oG04AnUrejn-kib/exec";
