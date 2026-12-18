@@ -33,7 +33,7 @@ import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourie
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
-import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=login1";
+import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=login2";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -634,7 +634,7 @@ function render({ keepScroll = false } = {}) {
         ${week.draft ? `<span class="draft">Draft</span>` : ""}
       </div>
       ${week.note ? `<p class="note">${esc(week.note)}</p>` : ""}
-      ${week.notReady && !(state.view === "summary" && isAdmin()) ? `<p class="state">Not ready yet</p>` : viewBody(week)}
+      ${week.notReady && state.view !== "issues" && !(state.view === "summary" && isAdmin()) ? `<p class="state">Not ready yet</p>` : viewBody(week)}
     </main>
   `;
   window.scrollTo(0, y);
