@@ -496,3 +496,9 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 .pdf-btn { min-height: 46px; padding: 8px 16px; border-radius: 12px; border: 2px solid #1f3a5f; background: white; color: #1f3a5f; font-weight: 800; }
 .pdf-btn[disabled] { opacity: 0.6; }
 .pdf-status { font-weight: 700; color: #5c534c; }
+
+.history-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.clear-all, .delete-issue { min-height: 40px; padding: 6px 12px; border-radius: 12px; border: 2px solid #d9a3a3; background: #fff5f5; color: #9b2c2c; font-weight: 700; }
+.delete-issue { margin-left: auto; }
+
+.timeline-title { margin: 10px 0 4px; font-weight: 800; color: #1f3a5f; font-size: 0.95rem; }

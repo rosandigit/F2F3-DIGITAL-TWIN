@@ -1,5 +1,5 @@
 import { DEFAULT_TAB, ISSUES_SCRIPT_URL, ISSUES_FORM_URL, ISSUES_FORM_FIELDS, ISSUES_FORM_SOURCE, SHEET_ID } from "./config.js?v=form";
-import { blobToBase64, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js";
+import { blobToBase64, deleteAudio, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js?v=plain";
 import { SNAPSHOT_TABS } from "./snapshot.js";
 import {
   DAY_FULL,
@@ -28,11 +28,11 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=othersfba";
+} from "./parser.js?v=plain";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=othersfba";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=othersfba";
+import { rangeFromTab } from "./parser.js?v=plain";
 
 const NAME_KEY = "ledsone-rota-name";
 const WEEK_KEY = "ledsone-rota-week";
@@ -121,6 +121,10 @@ app.addEventListener("click", (event) => {
     playIssue(button);
   } else if (action === "send-pending") {
     sendPendingIssues();
+  } else if (action === "delete-issue") {
+    deleteIssue(button.dataset.id);
+  } else if (action === "clear-issues") {
+    clearIssues();
   }
 });
 
@@ -472,7 +476,7 @@ function dayCard(day, offKeys, today, week, personName) {
   const timeline = kind === "holiday" || kind === "off" || kind === "leave"
     ? []
     : dayTimeline(personName, week, day.key);
-  const times = timelineHtml(timeline);
+  const times = timelineHtml(timeline, timelineHeading(day.lines, timeline));
   let body = "";
   if (kind === "holiday") body = `<p class="state">Holiday — LEDSone off</p>`;
   else if (kind === "off") body = `<p class="state">Day off</p>`;
@@ -488,9 +492,46 @@ function dayCard(day, offKeys, today, week, personName) {
   return `<article class="card ${kind}${todayClass}"><p class="when">${esc(day.label)} ${todayMark}</p>${half}${share}${body}</article>`;
 }
 
-function timelineHtml(rows) {
+// The timeline belongs to the person's timed role, which may not be the last task listed above it.
+function timelineHeading(lines, rows = []) {
+  const timed = rows.filter((row) => row.kind !== "note");
+  // A day whose only timed work is kitchen cleaning gets the kitchen heading, whatever else is listed.
+  if (timed.length && timed.every((row) => /kitchen/i.test(row.label) || row.kind === "break")) {
+    const site = (lines || []).map((line) => taskLine(line).sites).find(Boolean);
+    return (site ? site + " " : "") + "Kitchen cleaning timeline";
+  }
+  const roles = [];
+  for (const line of lines || []) {
+    const item = taskLine(line);
+    const text = item.text.trim();
+    const low = text.toLowerCase();
+    let role = "";
+    if (/^computer 1\b/.test(low)) role = "Computer 1";
+    else if (/^computer 2\b/.test(low)) role = "Computer 2";
+    else if (/^packing\b/.test(low)) role = "Packing";
+    else if (/others/.test(low) && /fba/.test(low)) role = "Others + FBA";
+    else if (/others/.test(low) && !/lamp/.test(low)) role = "Others";
+    else if (/^fba\b/.test(low)) role = "FBA";
+    if (!role && /kitchen/.test(low) && rows.some((row) => /kitchen/i.test(row.label))) role = "Kitchen cleaning";
+    else if (!role && /vendor/.test(low)) role = "Vendor picking";
+    else if (!role && /return parcel/.test(low)) role = "Return parcel";
+    if (!role) continue;
+    const site = item.sites || "";
+    const label = (site ? site + " " : "") + role;
+    if (!roles.includes(label)) roles.push(label);
+  }
+  if (!roles.length) return "";
+  const sites = [...new Set(roles.map((role) => (role.match(/^(Unit 3|F2&F3) /) || ["", ""])[1]))];
+  if (sites.length === 1 && sites[0]) {
+    return `${sites[0]}: ${roles.map((role) => role.replace(/^(Unit 3|F2&F3) /, "")).join(" + ")} timeline`;
+  }
+  return roles.join(" + ") + " timeline";
+}
+
+function timelineHtml(rows, heading = "") {
   if (!rows.length) return "";
-  return `<ul class="timeline">${rows.map((row) => `<li class="${esc(row.kind)}"><span class="t-when">${esc(row.when)}</span><span class="t-what">${esc(row.label)}</span></li>`).join("")}</ul>`;
+  const title = heading ? `<p class="timeline-title">${esc(heading)}</p>` : "";
+  return `${title}<ul class="timeline">${rows.map((row) => `<li class="${esc(row.kind)}"><span class="t-when">${esc(row.when)}</span><span class="t-what">${esc(row.label)}</span></li>`).join("")}</ul>`;
 }
 
 function lineItem(line) {
@@ -912,7 +953,9 @@ function issuesView(week) {
     + (state.issueError ? '<p class="alert" role="alert">' + esc(state.issueError) + '</p>' : "")
     + (state.issueSaved ? '<p class="saved" role="status">' + esc(state.issueSaved) + '</p>' : "")
     + '<button type="button" class="save" data-action="save-issue">Send / அனுப்பு</button>'
-    + '<h3>Issue history / பிரச்சனை வரலாறு</h3>'
+    + '<div class="history-head"><h3>Issue history / பிரச்சனை வரலாறு</h3>'
+    + (readLocalIssues().length ? '<button type="button" class="clear-all" data-action="clear-issues">Clear all / அனைத்தையும் நீக்கு</button>' : "")
+    + '</div>'
     + '<div data-issue-list>' + issueListHtml() + '</div>'
     + '</section>';
 }
@@ -936,8 +979,47 @@ function issueItem(issue) {
     + '<p class="when">' + esc(when) + zone + ' · ' + esc(issue.name) + ' · ' + esc(lang) + '</p>'
     + '<p class="issue-text" lang="' + (issue.language === "ta-IN" ? "ta" : "en") + '">' + esc(issue.issue) + '</p>'
     + '<p class="meta">' + esc(issue.site || "") + (issue.date ? ' · for ' + esc(issue.date) : "") + ' · ' + esc(where) + '</p>'
-    + '<div class="play-row">' + play + '</div>'
+    + '<div class="play-row">' + play
+    + '<button type="button" class="delete-issue" data-action="delete-issue" data-id="' + attr(issue.id) + '">🗑 நீக்கு / Delete</button>'
+    + '</div>'
     + '</li>';
+}
+
+const QUEUE_NOTE = " இது இன்னும் அனுப்பப்படவில்லை; அனுப்பும் வரிசையிலிருந்தும் நீக்கப்படும். / It is not sent yet; it will also be removed from the send queue.";
+const PHONE_NOTE = " இந்த போனின் வரலாற்றிலிருந்து மட்டும் நீக்கப்படும். / This removes it only from this phone's history.";
+
+function isQueued(issue) {
+  return Boolean(issue && issue.sent === false && (issue.formQueued || issuesCentral()));
+}
+
+function refreshIssueList() {
+  state.issues = readLocalIssues();
+  render({ keepScroll: true });
+}
+
+// Deletes only from this phone (local history + saved audio). Nothing already sent to the office is removed.
+async function deleteIssue(id) {
+  const issues = readLocalIssues();
+  const item = issues.find((issue) => issue.id === id);
+  if (!item) return;
+  const text = "இதை நீக்கவா? / Delete this?" + PHONE_NOTE + (isQueued(item) ? QUEUE_NOTE : "");
+  if (!window.confirm(text)) return;
+  writeLocalIssues(issues.filter((issue) => issue.id !== id));
+  if (item.hasAudio) { try { await deleteAudio(id); } catch { /* ignore */ } }
+  refreshIssueList();
+}
+
+async function clearIssues() {
+  const issues = readLocalIssues();
+  if (!issues.length) return;
+  const queued = issues.some(isQueued);
+  const text = "அனைத்தையும் நீக்கவா? / Delete all?" + PHONE_NOTE + (queued ? QUEUE_NOTE : "");
+  if (!window.confirm(text)) return;
+  writeLocalIssues([]);
+  for (const item of issues) {
+    if (item.hasAudio) { try { await deleteAudio(item.id); } catch { /* ignore */ } }
+  }
+  refreshIssueList();
 }
 
 async function playIssue(button) {

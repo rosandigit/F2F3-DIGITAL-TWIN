@@ -109,3 +109,13 @@ export async function getAudio(id) {
     req.onerror = () => reject(req.error);
   });
 }
+
+export async function deleteAudio(id) {
+  const db = await openDb();
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+  });
+}

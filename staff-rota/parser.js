@@ -743,6 +743,168 @@ function stampWhen(rows) {
   }));
 }
 
+
+// Plain timeline wording: short actions, full courier names, no embedded deadlines.
+const COURIERS = ["Amazon Prime", "DCV", "Wayfair", "1st class", "Evri International", "Evri", "DPD", "Royal Mail"];
+
+function plainLabel(label) {
+  let text = String(label || "").trim();
+  const prefixMatch = text.match(/^(Unit 3|F2&F3):\s*/);
+  const prefix = prefixMatch ? prefixMatch[0] : "";
+  if (prefix) text = text.slice(prefix.length);
+  text = text.replace(/\bAman\b/g, "Amazon Prime");
+  const courierOnly = text.split(/,| and /).map((part) => part.trim()).filter(Boolean);
+  if (courierOnly.length && courierOnly.every((part) => COURIERS.includes(part))) {
+    return prefix + "Pack " + courierOnly.join(", ");
+  }
+  const rules = [
+    [/^Picking$/, "Pick orders"],
+    [/^Label printing – print labels for each packlist \(Single, 2 to 4, 5 to 15, Except\) as soon as it is packed(, and prepare the courier labels)?$/, "Print labels as each packlist is packed"],
+    [/^Finish label printing and check hold orders by \d+:\d+$/, "Finish printing labels and check hold orders"],
+    [/^Pack the Single packlist( until \d+:\d+)?$/, "Pack Single orders"],
+    [/^Pack 2 to 4$/, "Pack 2 to 4 item orders"],
+    [/^Pack 2 to 4 until \d+:\d+, then 5 to 15(, then Except)?$/, "Pack 2 to 4 item orders, then 5 to 15"],
+    [/^Pack 2 to 4, then 5 to 15, then Except$/, "Pack 2 to 4, 5 to 15 and Except orders"],
+    [/^Pack 5 to 15, then Except, until \d+:\d+; then help with courier packing$/, "Pack 5 to 15 and Except orders, then help pack courier orders"],
+    [/^Help courier packing$/, "Help pack courier orders"],
+    [/^Help pack the second DPD round$/, "Help pack the 2nd DPD round"],
+    [/^Pack Amazon Prime, then check hold orders$/, "Pack Amazon Prime orders, then check hold orders"],
+    [/^2nd picking and DPD packing, all rounds, done by \d+:\d+$/, "Do 2nd picking and pack DPD"],
+    [/^2nd picking and DPD packing by \d+:\d+, then pack 2nd Amazon Prime by \d+:\d+$/, "Do 2nd picking and pack DPD, then pack 2nd Amazon Prime"],
+    [/^2nd picking and 2nd packing for Amazon Prime, done by \d+:\d+$/, "Do 2nd picking and packing for Amazon Prime"],
+    [/^2nd picking, DPD first$/, "Do 2nd picking, DPD first"],
+    [/^2nd packing: Single, then 2 to 4, then 5 to 15, then Except$/, "Do 2nd packing: Single, 2 to 4, 5 to 15, Except"],
+    [/^Finish picking and packing$/, "Finish picking and packing"],
+    [/^Finish picking and packing, then Royal Mail manifest\. Count DPD, Prime and Royal Mail\. Check hold orders, then a quick tidy$/, "Finish picking and packing, Royal Mail manifest, check hold orders"],
+    [/^Royal Mail manifest\. Count DPD, Prime and Royal Mail\. Check hold orders(, then a quick tidy|, then Box filling & tidying)?$/, "Royal Mail manifest, count parcels, check hold orders"],
+    [/^Pack DCV, Wayfair, 1st class, Evri(,| and) Evri International$/, "Pack DCV, Wayfair, 1st class, Evri, Evri International"],
+    [/^Lamp Shade$/, "Pack Lamp Shade"],
+    [/^Lamp Shade & Others$/, "Pack Lamp Shade & Others"],
+    [/^Packlists$/, "Pack packlist orders"],
+    [/^Packlists, Replacement$/, "Pack packlist orders and Replacement"],
+    [/^Replacement$/, "Pack Replacement orders"],
+    [/^Box filling & tidying$/, "Fill boxes and tidy"],
+    [/^Run the machines$/, "Run the machines"],
+    [/^UPS parcels \(if any\) before \d+:\d+$/, "Pack UPS parcels (if any)"],
+    [/^Pick 2nd-round DPD parcels before the break$/, "Pick 2nd-round DPD parcels"],
+    [/^Do Amazon Prime before Replacement, done by \d+:\d+$/, "Pack Amazon Prime before Replacement"],
+    [/^Amazon Prime done (by \d+:\d+, )?(around )?\d+:\d+$/, "Finish Amazon Prime"],
+    [/^Others 1st picking$/, "Others: 1st picking"],
+    [/^Others packing$/, "Others: packing"],
+    [/^Others 2nd picking$/, "Others: 2nd picking"],
+    [/^Others 2nd packing$/, "Others: 2nd packing"],
+    [/^Others 2nd picking & packing$/, "Others: 2nd picking and packing"],
+  ];
+  for (const [pattern, replacement] of rules) {
+    if (pattern.test(text)) return prefix + replacement;
+  }
+  // Fallback: drop embedded clock deadlines.
+  text = text.replace(/,?\s*(done |until |by |before )\d+:\d+/g, "").replace(/\s{2,}/g, " ").trim();
+  return prefix + text;
+}
+
+// One action per row: combined labels become separate rows with the same time.
+const ACTION_SPLITS = {
+  "Finish printing labels and check hold orders": [
+    "Finish printing labels",
+    "Check hold orders"
+  ],
+  "Royal Mail manifest, count parcels, check hold orders": [
+    "Do Royal Mail manifest",
+    "Count parcels",
+    "Check hold orders"
+  ],
+  "Finish picking and packing, Royal Mail manifest, check hold orders": [
+    "Finish picking and packing",
+    "Do Royal Mail manifest",
+    "Check hold orders"
+  ],
+  "Finish picking and packing": [
+    "Finish picking and packing"
+  ],
+  "Fill boxes and tidy": [
+    "Fill boxes",
+    "Tidy up"
+  ],
+  "Do 2nd picking and pack DPD": [
+    "Do 2nd picking",
+    "Pack DPD"
+  ],
+  "Do 2nd picking and pack DPD, then pack 2nd Amazon Prime": [
+    "Do 2nd picking",
+    "Pack DPD",
+    "Pack 2nd Amazon Prime"
+  ],
+  "Do 2nd picking and packing for Amazon Prime": [
+    "Do 2nd picking for Amazon Prime",
+    "Do 2nd packing for Amazon Prime"
+  ],
+  "Pack packlist orders and Replacement": [
+    "Pack packlist orders",
+    "Pack Replacement orders"
+  ],
+  "Pack 2 to 4 item orders, then 5 to 15": [
+    "Pack 2 to 4 item orders",
+    "Pack 5 to 15 item orders"
+  ],
+  "Pack 5 to 15 and Except orders, then help pack courier orders": [
+    "Pack 5 to 15 and Except orders",
+    "Help pack courier orders"
+  ],
+  "Pack Amazon Prime orders, then check hold orders": [
+    "Pack Amazon Prime",
+    "Check hold orders"
+  ],
+  "Pack DCV, Wayfair, 1st class, Evri, Evri International": [
+    "Pack DCV, Wayfair, 1st class, Evri and Evri International"
+  ],
+  "Others: 1st picking": [
+    "Pick Others orders (1st round)"
+  ],
+  "Others: packing": [
+    "Pack Others orders"
+  ],
+  "Others: 2nd picking": [
+    "Pick Others orders (2nd round)"
+  ],
+  "Others: 2nd packing": [
+    "Pack Others orders (2nd round)"
+  ],
+  "FBA picking & packing at F2F3": [
+    "Pick and pack FBA orders at F2&F3"
+  ],
+  "FBA picking & packing at Unit 3": [
+    "Pick and pack FBA orders at Unit 3"
+  ],
+  "Vendor picking at Unit 3": [
+    "Pick Vendor orders at Unit 3"
+  ]
+};
+
+function splitActions(label) {
+  const text = String(label || "");
+  const m = text.match(/^(Unit 3: |F2&F3: )?(.*)$/);
+  const prefix = m[1] || "";
+  const parts = ACTION_SPLITS[m[2]] || [m[2]];
+  return parts.map((part) => prefix + part);
+}
+
+export function plainTimelineRows(rows) {
+  const out = [];
+  for (const row of rows) {
+    for (const label of splitActions(plainLabel(row.label))) {
+    const last = out[out.length - 1];
+    if (last && last.kind === row.kind && last.label === label && row.kind !== "note" && Math.abs(last.end - row.start) < 0.01) {
+      last.end = row.end;
+      last.when = compactRange(last.start, last.end);
+      continue;
+    }
+    out.push({ ...row, label });
+    }
+  }
+  return out;
+}
+
 export function dayTimeline(personName, week, dayKey) {
   const parts = personBlocks(personName, week, dayKey);
   const multi = parts.length > 1;
@@ -766,17 +928,17 @@ export function dayTimeline(personName, week, dayKey) {
   const returns = hasReturnParcel(personName, week, dayKey);
   const extra = withOthersFba(rows, personName, week, dayKey);
   rows = extra.rows;
-  if (!kitchen && !vasuFba && !vendor && !returns) return extra.applied ? stampWhen(rows) : rows;
+  if (!kitchen && !vasuFba && !vendor && !returns) return plainTimelineRows(extra.applied ? stampWhen(rows) : rows);
   const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
   if (vasuFba) timed = withVasuFba(timed);
   if (vendor) timed = withVendorPicking(timed);
   if (returns) timed = withReturnParcel(timed, half);
   if (kitchen) timed = withKitchenCleaning(timed, half);
-  return stampWhen(timed);
+  return plainTimelineRows(stampWhen(timed));
 }
 
-export function morningGridNote(personName, lines, week, dayKey) {
+function morningGridNoteRaw(personName, lines, week, dayKey) {
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const half = isHalfDay(dayIso(week, dayKey));
   const siteIds = [];
@@ -1067,3 +1229,14 @@ function peopleFromGrid(sites) {
 }
 
 export { DAY_ORDER, DAY_FULL };
+
+export function morningGridNote(personName, lines, week, dayKey) {
+  const text = morningGridNoteRaw(personName, lines, week, dayKey);
+  if (!text) return text;
+  return text.split("\n").map((line) => {
+    const site = line.match(/^(Unit 3|F2&F3)$/);
+    if (site) return line;
+    const m = line.match(/^(Note: |\d+:\d+–\d+:\d+ )?(.*)$/);
+    return splitActions(plainLabel(m[2])).map((part) => (m[1] || "") + part).join("\n");
+  }).join("\n");
+}
