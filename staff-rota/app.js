@@ -993,22 +993,43 @@ function showTakeReview(blob) {
     + player
     + '<p class="hint">Wrong words? Fix them by typing in the box above. / தவறான வார்த்தைகளை மேலே தட்டச்சு செய்து திருத்தலாம்.</p>'
     + '<div class="take-actions">'
+    + (speechSupported() || recordingSupported() ? '<button type="button" class="mic" data-action="mic" data-review-mic>🎤 பதிவு / Record</button>' : "")
     + '<button type="button" class="retake" data-action="retake-issue">↺ மீண்டும் பதிவு / Retake</button>'
     + '<button type="button" class="save" data-action="save-issue">✓ Send / அனுப்பு</button>'
     + '</div>';
   box.hidden = false;
-  document.querySelectorAll('[data-action="mic"]').forEach((item) => { item.hidden = true; });
+  document.querySelectorAll('.mic-row [data-action="mic"]').forEach((item) => { item.hidden = true; });
   setMicHint("");
 }
 
 async function retakeIssue() {
-  if (pendingStop) { await pendingStop; pendingStop = null; }
-  pendingAudio = null;
-  hideTakeReview();
-  const field = document.querySelector("#issue-text");
-  if (field) field.value = takeBaseText;
-  const mic = document.querySelector('[data-action="mic"]');
-  if (mic) toggleMic(mic);
+  await restartTake();
+}
+
+let retakeBusy = false;
+
+// Retake (during recording or after Stop): throw away this take and its words, then record again straight away.
+async function restartTake() {
+  if (retakeBusy) return;
+  retakeBusy = true;
+  try {
+    if (pendingStop) { try { await pendingStop; } catch { /* ignore */ } pendingStop = null; }
+    const base = takeBaseText;
+    await discardVoice();
+    pendingAudio = null;
+    hideTakeReview();
+    const field = document.querySelector("#issue-text");
+    if (field) field.value = base;
+    takeBaseText = base;
+    setMicIdle();
+    const mic = document.querySelector('.mic-row [data-action="mic"]');
+    if (mic) {
+      mic.hidden = false;
+      await startTake(mic, { keepBase: true });
+    }
+  } finally {
+    retakeBusy = false;
+  }
 }
 let micLive = false;
 
@@ -1018,44 +1039,80 @@ function setLiveRetake(show) {
 
 // Retake while still recording: throw away this take and the words heard so far, then record again straight away.
 async function retakeLive() {
-  if (pendingStop) { await pendingStop; pendingStop = null; }
+  await restartTake();
+}
+
+// Stop recognition and recorder, and wait until the old recognition has really ended,
+// so a new SpeechRecognition can start without InvalidStateError.
+async function discardVoice() {
   micLive = false;
-  stopMic();
+  const old = recognition;
+  recognition = null;
+  if (old) {
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      old.onresult = null;
+      old.onerror = null;
+      old.onend = finish;
+      try { old.abort(); } catch {
+        try { old.stop(); } catch { finish(); }
+      }
+      setTimeout(finish, 1500);
+    });
+    old.onend = null;
+  }
   try { await stopRecording(); } catch { /* nothing recorded */ }
-  pendingAudio = null;
-  const field = document.querySelector("#issue-text");
-  if (field) field.value = takeBaseText;
-  setMicIdle();
-  const mic = document.querySelector('[data-action="mic"]');
-  if (mic) toggleMic(mic);
 }
 
 function stopMic() {
   if (recognition) {
     recognition.onend = null;
-    try { recognition.stop(); } catch { /* already stopped */ }
+    recognition.onresult = null;
+    try { recognition.abort(); } catch {
+      try { recognition.stop(); } catch { /* already stopped */ }
+    }
     recognition = null;
   }
 }
 
 function toggleMic(button) {
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   const field = document.querySelector("#issue-text");
   if (!field) return;
-  if (!Rec) {
-    toggleRecordOnly(button);
+  const fromReview = button.hasAttribute("data-review-mic");
+  const mainMic = document.querySelector('.mic-row [data-action="mic"]') || button;
+  if (!speechSupported()) {
+    toggleRecordOnly(mainMic, fromReview);
     return;
   }
-  if (micLive || recognition || isRecording()) {
+  if (!fromReview && (micLive || recognition || isRecording())) {
     pendingStop = finishVoice().then((blob) => { if (blob) pendingAudio = blob; showTakeReview(blob); });
     button.textContent = "🎤 Speak / பேசுங்கள்";
     button.classList.remove("live");
     return;
   }
-  pendingAudio = null;
+  if (fromReview) {
+    // Record more after Stop: keep the checked take and its words, add to them.
+    pendingStop = null;
+  } else {
+    pendingAudio = null;
+  }
   hideTakeReview();
-  const base = field.value.trim();
+  startTake(mainMic, { keepBase: false, append: fromReview });
+}
+
+async function startTake(button, { keepBase = false, append = false } = {}) {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const field = document.querySelector("#issue-text");
+  if (!field) return;
+  if (!Rec) {
+    await toggleRecordOnly(button, append, true);
+    return;
+  }
+  if (recognition || isRecording()) await discardVoice();
+  const base = keepBase ? takeBaseText : field.value.trim();
   takeBaseText = base;
+  if (!append) pendingAudio = null;
   state.issueSpoken = issueLang();
   beginRecording();
   const handlers = {
@@ -1070,6 +1127,7 @@ function toggleMic(button) {
       }
     },
     onend: () => {
+      if (recognition && recognition !== this) return;
       recognition = null;
       if (micLive && state.micRestarts < 20) {
         state.micRestarts += 1;
@@ -1088,13 +1146,24 @@ function toggleMic(button) {
   button.textContent = "■ Stop";
   button.classList.add("live");
   setLiveRetake(true);
+  const launch = () => {
+    const rec = new Rec();
+    rec.lang = issueLang();
+    rec.interimResults = true;
+    Object.assign(rec, handlers);
+    recognition = rec;
+    rec.start();
+  };
   try {
-    recognition = new Rec();
-    recognition.lang = issueLang();
-    recognition.interimResults = true;
-    Object.assign(recognition, handlers);
-    recognition.start();
-  } catch { recognition = null; }
+    launch();
+  } catch {
+    recognition = null;
+    // Old recognition may still be closing: try once more shortly.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (micLive && !recognition) {
+      try { launch(); } catch { recognition = null; }
+    }
+  }
 }
 
 function setMicHint(text) {
@@ -1130,8 +1199,8 @@ async function finishVoice() {
   return blob;
 }
 
-async function toggleRecordOnly(button) {
-  if (isRecording()) {
+async function toggleRecordOnly(button, append = false, forceStart = false) {
+  if (!forceStart && isRecording()) {
     const blob = await stopRecording();
     if (blob) pendingAudio = blob;
     button.textContent = "🎤 Speak / பேசுங்கள்";
@@ -1140,9 +1209,10 @@ async function toggleRecordOnly(button) {
     showTakeReview(blob);
     return;
   }
-  pendingAudio = null;
+  if (isRecording()) { try { await stopRecording(); } catch { /* ignore */ } }
+  if (!append) pendingAudio = null;
   hideTakeReview();
-  takeBaseText = (document.querySelector("#issue-text")?.value || "").trim();
+  if (!forceStart || !append) takeBaseText = (document.querySelector("#issue-text")?.value || "").trim();
   state.issueSpoken = issueLang();
   try {
     await startRecording();

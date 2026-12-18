@@ -14,10 +14,18 @@ function pickMime() {
 }
 
 let active = null;
+let startToken = 0;
 
 export async function startRecording() {
   if (!recordingSupported()) return false;
+  const token = ++startToken;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  if (token !== startToken) {
+    // Retake or Stop happened while the microphone was opening: drop this stream.
+    stream.getTracks().forEach((track) => track.stop());
+    return false;
+  }
+  if (active) await stopRecording();
   const mime = pickMime();
   const recorder = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 }) : new MediaRecorder(stream);
   const chunks = [];
@@ -42,6 +50,7 @@ export function isRecording() {
 }
 
 export async function stopRecording() {
+  startToken += 1; // cancel a startRecording() that is still waiting for the microphone
   const session = active;
   if (!session) return null;
   active = null;
