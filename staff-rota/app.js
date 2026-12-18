@@ -1,4 +1,4 @@
-import { DEFAULT_TAB, ISSUES_SCRIPT_URL, SHEET_ID } from "./config.js";
+import { DEFAULT_TAB, ISSUES_SCRIPT_URL, ISSUES_FORM_URL, ISSUES_FORM_FIELDS, ISSUES_FORM_SOURCE, SHEET_ID } from "./config.js?v=form";
 import { blobToBase64, extFor, getAudio, isRecording, putAudio, recordingSupported, startRecording, stopRecording } from "./voice.js";
 import { SNAPSHOT_TABS } from "./snapshot.js";
 import {
@@ -124,7 +124,9 @@ app.addEventListener("click", (event) => {
   }
 });
 
-boot();
+  window.addEventListener("online", () => { retryQueuedFormIssues(); });
+
+  boot();
 
 async function boot() {
   state.person = localStorage.getItem(NAME_KEY) || "";
@@ -137,6 +139,7 @@ async function boot() {
       return;
     }
     markSource(week);
+    retryQueuedFormIssues();
     state.weeks = [week];
     if (week.fromSnapshot) addSnapshotWeeks();
     state.tab = week.tabName;
@@ -157,6 +160,7 @@ function showSnapshot() {
   state.tab = week ? week.tabName : DEFAULT_TAB;
   if (week) chooseDay(week);
   render();
+  retryQueuedFormIssues();
 }
 
 function snapshotWeeks() {
@@ -872,11 +876,14 @@ function issuesView(week) {
   const mic = canSpeak ? '<div class="mic-row"><button type="button" class="mic" data-action="mic">🎤 Speak / பேசுங்கள்</button><button type="button" class="retake live-retake" data-action="retake-live" hidden>↺ மீண்டும் பதிவு / Retake</button></div>' : "";
   const langButtons = Object.entries(ISSUE_LANGS).map(([code, label]) =>
     '<button type="button" class="lang" data-action="issue-lang" data-lang="' + code + '" aria-pressed="' + (lang === code) + '">' + label + '</button>').join("");
-  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
+  const central = issuesCentral();
   const pending = readLocalIssues().filter((item) => central && item.sent === false).length;
-  const storeNote = central
+  let storeNote = central
     ? (pending ? '<p class="hint">' + pending + ' issue' + (pending === 1 ? "" : "s") + ' not sent yet. <button type="button" class="link-btn" data-action="send-pending">Send now</button></p>' : "")
     : '<p class="hint">Kept on this phone only. / இந்த போனில் மட்டும் சேமிக்கப்படும்.</p>';
+  if (issuesFormActive()) {
+    storeNote = '<p class="hint">Sent to the office. Voice recording stays on this phone. / அலுவலகத்துக்கு அனுப்பப்படும். குரல் பதிவு இந்த போனில் மட்டும்.</p>' + storeNote;
+  }
   return '<section class="issues">'
     + '<h3>Report a problem / பிரச்சனையை தெரிவிக்க</h3>'
     + storeNote
@@ -919,8 +926,8 @@ function issueItem(issue) {
   const when = issue.timestampUk || issue.timestamp || "";
   const zone = issue.timestampUk ? " UK" : " Sri Lanka";
   const lang = issue.language ? langLabel(issue.language) : "Typed";
-  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
-  const where = central ? (issue.sent === false ? "Not sent yet" : "Sent") : "On this phone";
+  const central = issuesCentral();
+  const where = central ? (issue.sent === false ? (issue.formQueued ? "Saved, will send / சேமிக்கப்பட்டது" : "Not sent yet") : "Sent") : "On this phone";
   const play = issue.hasAudio || issue.audioUrl
     ? '<button type="button" class="play" data-action="play-issue" data-id="' + attr(issue.id) + '"' + (issue.audioUrl ? ' data-url="' + attr(issue.audioUrl) + '"' : "") + '>▶ Play</button>'
     : '<span class="meta">No recording</span>';
@@ -1252,7 +1259,7 @@ async function saveIssue() {
     return;
   }
   const saved = {
-    id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+    id: newIssueId(),
     timestamp: sriLankaStamp(),
     timestampUk: ukStamp(),
     name: cleaned.name,
@@ -1271,8 +1278,18 @@ async function saveIssue() {
   pendingAudio = null;
   takeBaseText = "";
   state.issueSpoken = "";
-  const central = Boolean((ISSUES_SCRIPT_URL || "").trim());
-  if (central) {
+  if (issuesFormActive()) {
+    saved.formQueued = true;
+    saved.sent = false;
+    try {
+      await postIssueToForm(saved);
+      saved.sent = true;
+      saved.formQueued = false;
+      state.issueSaved = "Sent / அனுப்பப்பட்டது";
+    } catch {
+      state.issueSaved = "Saved, will send / சேமிக்கப்பட்டது";
+    }
+  } else if (Boolean((ISSUES_SCRIPT_URL || "").trim())) {
     try {
       const result = await postIssue(saved, blob);
       saved.sent = result.sent;
@@ -1289,10 +1306,80 @@ async function saveIssue() {
   render({ keepScroll: true });
 }
 
+function issuesFormActive() {
+  return Boolean((ISSUES_FORM_URL || "").trim());
+}
+
+function issuesCentral() {
+  return issuesFormActive() || Boolean((ISSUES_SCRIPT_URL || "").trim());
+}
+
+function newIssueId() {
+  const stamp = sriLankaStamp().replace(/[-: ]/g, "");
+  let rand = "";
+  try {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    rand = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    rand = Math.random().toString(36).slice(2, 10);
+  }
+  return "ISS-" + stamp + "-" + rand;
+}
+
+async function postIssueToForm(item) {
+  if (navigator.onLine === false) throw new Error("offline");
+  const f = ISSUES_FORM_FIELDS;
+  const body = new URLSearchParams();
+  body.set(f.name, item.name || "");
+  body.set(f.date, item.date || "");
+  body.set(f.site, item.site || "");
+  body.set(f.language, item.language ? langLabel(item.language) : "Typed");
+  body.set(f.transcript, item.issue || "");
+  body.set(f.issueId, item.id || "");
+  body.set(f.timestampLk, item.timestamp || "");
+  body.set(f.timestampUk, item.timestampUk || "");
+  body.set(f.source, ISSUES_FORM_SOURCE);
+  // Google Forms answers cross-origin posts with an opaque response; no error means sent.
+  await fetch(ISSUES_FORM_URL, { method: "POST", mode: "no-cors", body });
+}
+
+let formRetryRunning = false;
+async function retryQueuedFormIssues() {
+  if (!issuesFormActive() || formRetryRunning || navigator.onLine === false) return;
+  const queued = readLocalIssues().filter((item) => item.formQueued && item.sent === false);
+  if (!queued.length) return;
+  formRetryRunning = true;
+  const done = new Set();
+  try {
+    for (const item of queued) {
+      try { await postIssueToForm(item); done.add(item.id); } catch { /* stay queued */ }
+    }
+  } finally {
+    formRetryRunning = false;
+  }
+  if (!done.size) return;
+  const issues = readLocalIssues();
+  for (const item of issues) {
+    if (done.has(item.id)) { item.sent = true; item.formQueued = false; }
+  }
+  writeLocalIssues(issues);
+  state.issues = issues;
+  if (state.view === "issues") render({ keepScroll: true });
+}
+
 async function sendPendingIssues() {
   const issues = readLocalIssues();
   for (const item of issues) {
     if (item.sent !== false) continue;
+    if (issuesFormActive()) {
+      try {
+        await postIssueToForm(item);
+        item.sent = true;
+        item.formQueued = false;
+      } catch { /* keep queued */ }
+      continue;
+    }
     let blob = null;
     if (item.hasAudio) { try { blob = await getAudio(item.id); } catch { blob = null; } }
     try {
