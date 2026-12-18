@@ -717,6 +717,53 @@ function addMissingFbaOthers(rows, personName, week, dayKey) {
   return layPieces(rows, pieces, st, finish, half).rows;
 }
 
+
+// Tue 29 Dec (Thulasi, Computer 1 + FBA, 67 FBA orders): keep every Computer 1 courier row, shortened,
+// around the FBA block. Morning couriers incl. DPD finish by 11:00; 2nd DPD stays before 13:00;
+// afternoon Amazon Prime finishes by 14:00.
+const TUE29_ROWS = [
+  [420, 480, "work", "Pick orders"],
+  [480, 570, "work", "Print shipping labels for packed orders"],
+  [570, 577.5, "work", "Print remaining shipping labels"],
+  [577.5, 585, "work", "Check hold orders"],
+  [585, 589, "work", "Pack Amazon Prime"],
+  [589, 598, "work", "Pack DCV"],
+  [598, 607, "work", "Pack Wayfair"],
+  [607, 619, "work", "Pack 1st class"],
+  [619, 627, "work", "Pack Evri"],
+  [627, 628, "note", "Pack UPS parcels (if any)"],
+  [627, 648, "work", "Pack Evri International"],
+  [648, 660, "work", "Pack DPD"],
+  [660, 685, "work", "FBA picking"],
+  [685, 720, "work", "FBA packing"],
+  [720, 750, "break", "Break"],
+  [750, 765, "work", "Do 2nd picking"],
+  [765, 780, "work", "Pack DPD"],
+  [780, 780, "note", "Pick 2nd-round DPD parcels"],
+  [780, 820, "work", "FBA packing"],
+  [820, 832, "work", "Do 2nd packing: Single, 2 to 4, 5 to 15, Except"],
+  [832, 836, "work", "Pack packlist orders"],
+  [836, 840, "work", "Pack Amazon Prime"],
+  [840, 840, "note", "Pack Amazon Prime before Replacement"],
+  [840, 858, "work", "Pack Replacement orders"],
+  [858, 872, "work", "Pack DCV, Wayfair, 1st class, Evri and Evri International"],
+  [872, 880, "work", "Pack Lamp Shade"],
+  [880, 885, "work", "Pack Evri International"],
+  [885, 890, "work", "Do Royal Mail manifest"],
+  [890, 895, "work", "Count parcels"],
+  [895, 900, "work", "Check hold orders"],
+  [900, 960, "work", "Kitchen cleaning"],
+];
+
+function restoreTue29(rows, personName, week, dayKey) {
+  if (dayIso(week, dayKey) !== "2026-12-29" || !/^thulasi\b/i.test(String(personName || ""))) return rows;
+  if (!rows.some((r) => r.label === "FBA picking")) return rows;
+  return TUE29_ROWS.map(([start, end, kind, label]) => ({
+    start, end, kind, label,
+    when: kind === "note" ? "Note" : compactRange(start, end),
+  }));
+}
+
 // ---- Unit 3 Others and Unit 3 FBA timelines (from the New UK Warehouse Time 2025 log, Nov-Dec 2026) ----
 // Others log ("O -November 2026", "O -December 2026"), recent weeks:
 //   Mon: 1st picking 7:15-8:30, packing 9:15-12:00, more packing 13:00-14:00, 2nd picking 13:25-14:35, 2nd packing to ~15:20.
@@ -1105,7 +1152,7 @@ export function dayTimeline(personName, week, dayKey) {
     let plain = plainTimelineRows(extra.applied ? stampWhen(rows) : rows);
     plain = splitExistingFba(plain, dayIso(week, dayKey), isHalfDay(dayIso(week, dayKey))).rows;
     plain = addMissingFbaOthers(plain, personName, week, dayKey);
-    return stampWhen(sequenceOverlaps(plain));
+    return restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey);
   }
   const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
@@ -1117,7 +1164,7 @@ export function dayTimeline(personName, week, dayKey) {
   const halfD = isHalfDay(dayIso(week, dayKey));
   plain = splitExistingFba(plain, dayIso(week, dayKey), halfD).rows;
   plain = addMissingFbaOthers(plain, personName, week, dayKey);
-  return stampWhen(sequenceOverlaps(plain));
+  return restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey);
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {

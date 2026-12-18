@@ -376,17 +376,18 @@ export function shareHtml({ iso, siteId, siteLabel = "", people = 0 }) {
 
 // Unit 3 Others and Unit 3 FBA order forecasts.
 // Others: "O -November 2026" and "O -December 2026" day totals. FBA: "U3 FBA.Vendor 2026" order counts.
-// Average of the last 2 same weekdays up to 16 Dec (FBA Thursday up to 17 Dec).
+// Others: average of the last 2 same weekdays up to 16 Dec. FBA: average of the same weekday
+// over the last 4 weeks of recent 2026 data (23 Nov - 17 Dec), with no holiday backlog (decision 18 Dec).
 // Holiday orders move to the next open day, as for the site forecasts.
 export const TASK_FORECAST = {
-  "2026-12-21": { others: 325, fba: 51 },
-  "2026-12-22": { others: 102.5, fba: 45.5 },
-  "2026-12-23": { others: 105, fba: 62.5 },
-  "2026-12-24": { others: 93, fba: 36.5 },
-  "2026-12-29": { others: 553, fba: 179, carry: "Includes orders from Fri 25 Dec, Sat 26 Dec, Sun 27 Dec and Mon 28 Dec." },
-  "2026-12-30": { others: 105, fba: 62.5 },
-  "2026-12-31": { others: 93, fba: 36.5 },
-  "2027-01-03": { others: 125.5, fba: 152.5, carry: "Includes orders from Fri 1 Jan and Sat 2 Jan." },
+  "2026-12-21": { others: 325, fba: 57 },
+  "2026-12-22": { others: 102.5, fba: 67 },
+  "2026-12-23": { others: 105, fba: 60 },
+  "2026-12-24": { others: 93, fba: 50 },
+  "2026-12-29": { others: 553, fba: 67, carry: "Others includes orders from Fri 25 Dec, Sat 26 Dec, Sun 27 Dec and Mon 28 Dec." },
+  "2026-12-30": { others: 105, fba: 60 },
+  "2026-12-31": { others: 93, fba: 50 },
+  "2027-01-03": { others: 125.5, fba: 70, carry: "Others includes orders from Fri 1 Jan and Sat 2 Jan." },
 };
 
 const TASK_FORECAST_CLOSED = {
