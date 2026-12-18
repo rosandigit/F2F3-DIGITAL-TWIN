@@ -539,3 +539,15 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 .missing-list { margin: 0; padding-left: 18px; }
 .missing-day { display: inline-block; min-width: 5.5em; color: #475569; }
 .all-done { margin: 6px 0 0; color: #166534; font-weight: 600; }
+
+/* Timeline row ticks */
+.timeline li { display: flex; align-items: center; gap: 8px; }
+.timeline li .t-what { flex: 1; }
+.row-tick { padding: 3px 8px; font-size: 0.8rem; }
+.row-tick input { width: 20px; height: 20px; }
+.timeline li.done .t-what { text-decoration: line-through; color: #6b7280; }
+.missing-day-block { margin: 6px 0 4px; }
+.missing-day-title { font-weight: 700; margin: 4px 0 2px; color: #334155; }
+.missing-sub { margin: 4px 0 2px; font-size: 0.85rem; color: #475569; }
+.all-done.small { font-size: 0.85rem; }
+.done-count { text-align: right; }

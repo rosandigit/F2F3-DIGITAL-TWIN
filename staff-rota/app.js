@@ -33,7 +33,7 @@ import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourie
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
-import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=scroll1";
+import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=labels30";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -731,7 +731,7 @@ function dayCard(day, offKeys, today, week, personName) {
   const timeline = kind === "holiday" || kind === "off" || kind === "leave"
     ? []
     : dayTimeline(personName, week, day.key);
-  const times = timelineHtml(timeline, timelineHeading(day.lines, timeline));
+  const times = timelineHtml(timeline, timelineHeading(day.lines, timeline), { week, day, personName });
   let body = "";
   if (kind === "holiday") body = `<p class="state">Holiday — LEDSone off</p>`;
   else if (kind === "off") body = `<p class="state">Day off</p>`;
@@ -783,10 +783,37 @@ function timelineHeading(lines, rows = []) {
   return roles.join(" + ") + " timeline";
 }
 
-function timelineHtml(rows, heading = "") {
+// Timeline row ticks are stored in the same Task column as task ticks, marked with this prefix:
+// "Timeline row | <timeline heading> | <slot time> | <row label>". No web app change is needed.
+const ROW_TICK_PREFIX = "Timeline row | ";
+
+function rowTickTask(heading, row) {
+  return ROW_TICK_PREFIX + [heading || "Timeline", row.when, row.label].map((part) => String(part || "").replace(/\s+/g, " ").trim()).join(" | ");
+}
+
+function timelineRowsFor(person, week, day) {
+  const info = dayOffInfo(person.dayOff);
+  const kind = personDayKind(day, week, info.keys);
+  if (kind === "holiday" || kind === "off" || kind === "leave") return { heading: "", rows: [] };
+  const all = dayTimeline(person.name, week, day.key);
+  const rows = all.filter((row) => row.kind !== "note" && row.kind !== "break" && !/^break$/i.test(row.label));
+  return { heading: timelineHeading(day.lines, all), rows };
+}
+
+function timelineHtml(rows, heading = "", ctx = null) {
   if (!rows.length) return "";
   const title = heading ? `<p class="timeline-title">${esc(heading)}</p>` : "";
-  return `${title}<ul class="timeline">${rows.map((row) => `<li class="${esc(row.kind)}"><span class="t-when">${esc(row.when)}</span><span class="t-what">${esc(row.label)}</span></li>`).join("")}</ul>`;
+  const tickable = Boolean(ctx && ctx.week && ctx.day && ctx.personName);
+  const items = rows.map((row) => {
+    const base = `<span class="t-when">${esc(row.when)}</span><span class="t-what">${esc(row.label)}</span>`;
+    if (!tickable || row.kind === "note" || row.kind === "break" || /^break$/i.test(row.label)) return `<li class="${esc(row.kind)}">${base}</li>`;
+    const task = rowTickTask(heading, row);
+    const done = taskDone(ctx.personName, ctx.day.iso, "", task);
+    const editable = canTickFor(ctx.personName);
+    const tick = `<label class="task-tick row-tick ${done ? "is-done" : ""}"><input type="checkbox" data-task-tick data-name="${attr(ctx.personName)}" data-date="${attr(ctx.day.iso)}" data-week="${attr(weekLabelOf(ctx.week))}" data-site="" data-task="${attr(task)}" ${done ? "checked" : ""} ${editable ? "" : "disabled"} aria-label="Done"><span>Done</span></label>`;
+    return `<li class="${esc(row.kind)} ${done ? "done" : ""}">${base}${tick}</li>`;
+  }).join("");
+  return `${title}<ul class="timeline">${items}</ul>`;
 }
 
 function lineItem(line, week, day, personName) {
@@ -2130,19 +2157,43 @@ function summaryView() {
       const people = [...week.people].sort((a, b) => a.name.localeCompare(b.name));
       let totalAll = 0;
       let doneAll = 0;
+      let rowTotalAll = 0;
+      let rowDoneAll = 0;
       const rows = people.map((person) => {
         const tasks = assignedTasks(week, person, date || "");
-        if (!tasks.length) return "";
-        const done = tasks.filter((task) => taskDone(task.name, task.iso, task.site, task.task)).length;
-        totalAll += tasks.length;
-        doneAll += done;
-        const missing = tasks.filter((task) => !taskDone(task.name, task.iso, task.site, task.task));
-        const list = missing.length
-          ? `<ul class="missing-list">${missing.map((task) => `<li>${date ? "" : `<span class="missing-day">${esc(task.label)}</span> `}${task.site ? `<span class="badge">${esc(task.site)}</span> ` : ""}${esc(task.task)}</li>`).join("")}</ul>`
-          : `<p class="all-done">All done</p>`;
-        return `<article class="summary-person ${missing.length ? "" : "complete"}"><div class="summary-person-head"><h4>${esc(person.name)}</h4><span class="done-count">${done} / ${tasks.length} done</span></div>${missing.length ? `<p class="missing-title">Not ticked</p>` : ""}${list}</article>`;
+        const info = dayOffInfo(person.dayOff);
+        const byKey = new Map(person.days.map((day) => [day.key, day]));
+        const saturday = saturdayDay(week.startIso);
+        if (saturday) byKey.set("sat", saturday);
+        const days = DAY_ORDER.filter((key) => byKey.has(key)).map((key) => byKey.get(key)).filter((day) => !date || day.iso === date);
+        const groups = [];
+        for (const day of days) {
+          const dayTasks = tasks.filter((task) => task.iso === day.iso);
+          const tl = timelineRowsFor(person, week, day);
+          if (!dayTasks.length && !tl.rows.length) continue;
+          groups.push({ day, tasks: dayTasks, heading: tl.heading, rows: tl.rows.map((row) => ({ ...row, tickTask: rowTickTask(tl.heading, row) })) });
+        }
+        if (!groups.length) return "";
+        let done = 0, total = 0, rowDone = 0, rowTotal = 0, missingAny = false;
+        const dayHtml = groups.map((g) => {
+          const missTasks = g.tasks.filter((task) => !taskDone(task.name, task.iso, task.site, task.task));
+          const missRows = g.rows.filter((row) => !taskDone(person.name, g.day.iso, "", row.tickTask));
+          done += g.tasks.length - missTasks.length; total += g.tasks.length;
+          rowDone += g.rows.length - missRows.length; rowTotal += g.rows.length;
+          if (missTasks.length || missRows.length) missingAny = true;
+          if (!missTasks.length && !missRows.length) return "";
+          const taskList = missTasks.length
+            ? `<ul class="missing-list">${missTasks.map((task) => `<li>${task.site ? `<span class="badge">${esc(task.site)}</span> ` : ""}${esc(task.task)}</li>`).join("")}</ul>`
+            : (g.tasks.length ? `<p class="all-done small">Tasks all done</p>` : "");
+          const rowList = missRows.length
+            ? `<p class="missing-sub">${esc(g.heading || "Timeline")} – rows not ticked</p><ul class="missing-list rows">${missRows.map((row) => `<li><span class="t-when">${esc(row.when)}</span> ${esc(row.label)}</li>`).join("")}</ul>`
+            : "";
+          return `<div class="missing-day-block"><p class="missing-day-title">${esc(g.day.label)}</p>${taskList}${rowList}</div>`;
+        }).join("");
+        totalAll += total; doneAll += done; rowTotalAll += rowTotal; rowDoneAll += rowDone;
+        return `<article class="summary-person ${missingAny ? "" : "complete"}"><div class="summary-person-head"><h4>${esc(person.name)}</h4><span class="done-count">${done} / ${total} tasks done${rowTotal ? `<br>${rowDone} / ${rowTotal} timeline rows done` : ""}</span></div>${missingAny ? `<p class="missing-title">Not ticked</p>${dayHtml}` : `<p class="all-done">All done</p>`}</article>`;
       }).join("");
-      body = `<p class="summary-total">${doneAll} / ${totalAll} tasks done${date ? " on " + esc(date) : " this week"}</p>${rows || `<p class="hint">No tasks assigned.</p>`}`;
+      body = `<p class="summary-total">${doneAll} / ${totalAll} tasks done${date ? " on " + esc(date) : " this week"}${rowTotalAll ? `<br>${rowDoneAll} / ${rowTotalAll} timeline rows done` : ""}</p>${rows || `<p class="hint">No tasks assigned.</p>`}`;
     }
   }
   const queued = readTaskQueue().length;

@@ -1152,7 +1152,7 @@ export function dayTimeline(personName, week, dayKey) {
     let plain = plainTimelineRows(extra.applied ? stampWhen(rows) : rows);
     plain = splitExistingFba(plain, dayIso(week, dayKey), isHalfDay(dayIso(week, dayKey))).rows;
     plain = addMissingFbaOthers(plain, personName, week, dayKey);
-    return restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey);
+    return stampWhen(sequenceOverlaps(withShortLabels(restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey), personName, week, dayKey)));
   }
   const half = isHalfDay(dayIso(week, dayKey));
   let timed = rows;
@@ -1164,7 +1164,7 @@ export function dayTimeline(personName, week, dayKey) {
   const halfD = isHalfDay(dayIso(week, dayKey));
   plain = splitExistingFba(plain, dayIso(week, dayKey), halfD).rows;
   plain = addMissingFbaOthers(plain, personName, week, dayKey);
-  return restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey);
+  return stampWhen(sequenceOverlaps(withShortLabels(restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey), personName, week, dayKey)));
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {
@@ -1469,3 +1469,142 @@ export function morningGridNote(personName, lines, week, dayKey) {
     return splitActions(plainLabel(m[2])).map((part) => (m[1] || "") + part).join("\n");
   }).join("\n");
 }
+
+// ---- Label printing is 30 minutes on Computer 1 ----
+// Unit 3 Computer 1: "Print shipping labels for packed orders" is 30 min after picking (was up to 9:30,
+// plus "Print remaining shipping labels"). The morning rows after it move earlier into the freed time.
+// Half days get back the morning courier rows (1st class, Evri, Evri International) that were squeezed out.
+const LABEL_MAIN = "Print shipping labels for packed orders";
+const LABEL_REST = "Print remaining shipping labels";
+const HALF_DAY_MORNING_COURIERS = [
+  [7, "Pack Amazon Prime"],
+  [16, "Pack DCV"],
+  [15, "Pack Wayfair"],
+  [22, "Pack 1st class"],
+  [15, "Pack Evri"],
+  [30, "Pack Evri International"],
+];
+
+function isC1Timeline(personName, week, dayKey) {
+  for (const site of week?.sites || []) {
+    const roles = assignRoles(crewByRole(week, site.id, dayKey)).get(personName);
+    if (roles && roles.has("c1")) return site.id;
+  }
+  return "";
+}
+
+function shiftRow(r, delta) {
+  return { ...r, start: r.start + delta, end: r.end + delta };
+}
+
+function withShortLabels(rows, personName, week, dayKey) {
+  const site = isC1Timeline(personName, week, dayKey);
+  if (!site || !rows.length) return rows;
+  const iso = dayIso(week, dayKey);
+  const half = isHalfDay(iso);
+  const timed = rows.filter((r) => r.kind !== "note").sort((a, b) => a.start - b.start);
+  const notes = rows.filter((r) => r.kind === "note");
+
+  if (site === "f2") {
+    // F2&F3 had no label row: add 30 min of label printing right after 1st picking and move the
+    // morning courier rows after it 30 min later (Lamp Shade & Others gives up the time).
+    const pick = timed.find((r) => /^pick orders$/i.test(r.label));
+    if (!pick || timed.some((r) => r.label === LABEL_MAIN)) return rows;
+    const at = pick.end;
+    const lamp = timed.find((r) => r.start >= at && /lamp shade & others/i.test(r.label));
+    if (!lamp || lamp.start - at < 30) return rows;
+    const out = timed.map((r) => {
+      if (r.start >= at - 1e-6 && r.end <= lamp.start + 1e-6) return shiftRow(r, 30);
+      if (r === lamp) return { ...r, start: r.start + 30 };
+      return { ...r };
+    });
+    out.push({ start: at, end: at + 30, kind: "work", label: LABEL_MAIN });
+    const movedNotes = notes.map((n) => (n.start >= at - 1e-6 && n.start < lamp.start - 1e-6 ? shiftRow(n, 30) : n));
+    return [...out, ...movedNotes].sort((a, b) => a.start - b.start || a.end - b.end);
+  }
+
+  const label = timed.find((r) => r.label === LABEL_MAIN);
+  if (!label) return rows;
+  const rest = timed.find((r) => r.label === LABEL_REST && r.start >= label.end - 1e-6);
+  const oldEnd = rest ? rest.end : label.end;
+  const newEnd = label.start + 30;
+  if (oldEnd <= newEnd + 1e-6) return rows;
+  const delta = oldEnd - newEnd;
+  const newLabel = { ...label, end: newEnd };
+
+  // Morning window: rows after the label block, before the break (full day) or before the
+  // half-day 2nd picking.
+  const limit = half ? HALF_SECOND_MIN : M(12);
+  const morning = timed.filter((r) => r !== label && r !== rest && r.start >= oldEnd - 1e-6 && r.start < limit - 1e-6);
+  const morningNotes = notes.filter((n) => n.start >= label.start - 1e-6 && n.start < limit - 1e-6);
+  const others = timed.filter((r) => !morning.includes(r) && r !== label && r !== rest);
+
+  if (half) {
+    // Keep the fixed rows at the start of the morning (e.g. hold orders check), then the restored
+    // courier rows, then Others/FBA rows in their own order, all ending by 11:30.
+    const fixed = morning.filter((r) => /^check hold orders$/i.test(r.label));
+    const tail = morning.filter((r) => !fixed.includes(r) && /others|fba/i.test(r.label));
+    const out = [...others, newLabel];
+    let t = newEnd;
+    for (const r of fixed) { const d = r.end - r.start; out.push({ ...r, start: t, end: t + d }); t += d; }
+    for (const [mins, lab] of HALF_DAY_MORNING_COURIERS) { out.push({ start: t, end: t + mins, kind: "work", label: lab }); t += mins; }
+    const tailTotal = tail.reduce((s, r) => s + (r.end - r.start), 0);
+    const room = limit - t;
+    const scale = tailTotal > room ? room / tailTotal : 1;
+    for (const r of tail) {
+      const d = (r.end - r.start) * scale;
+      out.push({ ...r, start: t, end: t + d });
+      t += d;
+    }
+    const later = out.filter((r) => r.kind !== "note" && r.start >= limit - 1e-6).sort((a, b) => a.start - b.start);
+    if (later.length && t < later[0].start - 1e-6) {
+      const lastMorning = out.filter((r) => r.kind !== "note" && r.end <= t + 1e-6 && r.start >= newEnd - 1e-6).sort((a, b) => b.end - a.end)[0];
+      if (lastMorning) lastMorning.end = later[0].start;
+    }
+    const keepNotes = notes.filter((n) => !morningNotes.includes(n));
+    const ups = morningNotes.filter((n) => /UPS/.test(n.label)).map((n) => ({ ...n, start: newEnd, end: newEnd }));
+    return [...out, ...keepNotes, ...ups].sort((a, b) => a.start - b.start || a.end - b.end);
+  }
+
+
+  let moved = morning.map((r) => shiftRow(r, -delta));
+  const movedNotes = morningNotes.map((n) => shiftRow(n, -delta));
+  if (iso === "2026-12-29") {
+    // Give the squeezed morning courier rows their usual Tue-Fri time back.
+    const usual = new Map([["Pack Amazon Prime", 7], ["Pack DCV", 16], ["Pack Wayfair", 15], ["Pack 1st class", 22], ["Pack Evri", 15], ["Pack Evri International", 38], ["Pack DPD", 22]]);
+    moved.sort((a, b) => a.start - b.start);
+    const rebuilt = [];
+    let t = newEnd;
+    for (const r of moved) {
+      const d = usual.has(r.label) && r.kind !== "note" ? usual.get(r.label) : r.end - r.start;
+      rebuilt.push({ ...r, start: t, end: t + d });
+      t += d;
+    }
+    if (t <= M(12) + 1e-6) moved = rebuilt;
+  }
+  // Spread any time left before the break over the morning courier rows, in proportion to their length.
+  const morningSorted = moved.filter((r) => r.kind !== "note").sort((a, b) => a.start - b.start);
+  const lastM = morningSorted[morningSorted.length - 1];
+  if (lastM && lastM.end < M(12) - 1e-6) {
+    const couriers = morningSorted.filter((r) => /^Pack /.test(r.label) && !/others|fba|lamp/i.test(r.label));
+    const gap = M(12) - lastM.end;
+    const total = couriers.reduce((sum, r) => sum + (r.end - r.start), 0);
+    if (couriers.length && total > 0 && lastM === morningSorted[morningSorted.length - 1] && morningSorted.indexOf(couriers[couriers.length - 1]) >= 0) {
+      const extra = new Map(couriers.map((r) => [r, (gap * (r.end - r.start)) / total]));
+      let shift = 0;
+      for (const r of morningSorted) {
+        const dur = r.end - r.start + (extra.get(r) || 0);
+        const ns = r.start + shift;
+        shift += extra.get(r) || 0;
+        r.start = ns;
+        r.end = ns + dur;
+      }
+      // Notes stay with the row they followed: re-place UPS / 2nd-round DPD notes by nearest following row is not needed.
+      lastM.end = M(12);
+    } else {
+      lastM.end = M(12);
+    }
+  }
+  return [...others, newLabel, ...moved, ...movedNotes].sort((a, b) => a.start - b.start || a.end - b.end);
+}
+const HALF_SECOND_MIN = 11 * 60 + 30;
