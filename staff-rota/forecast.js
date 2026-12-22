@@ -330,7 +330,7 @@ function esc(value) {
   }[ch]));
 }
 
-export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact = false }) {
+export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact = false, actualsToday = "" }) {
   const model = expectModel({ iso, siteId, dayKey, people });
   if (!model) return "";
   const dayLine = compact ? `<p class="expect-day">${esc(shortForecastDate(iso))}</p>` : "";
@@ -340,6 +340,7 @@ export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact =
       ${dayLine}
       <h4>Expected orders</h4>
       <p class="expect-closed">${esc(model.closedText)}</p>
+      ${actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : ""}
     </article>`;
   }
   const parts = model.parts.length
@@ -359,11 +360,55 @@ export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact =
     <h4>Expected orders</h4>
     <p class="expect-orders">${esc(formatOrders(model.orders))}</p>
     ${parts}
+    ${actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : ""}
     ${carry}
     <p>Pick + pack time needed: ${esc(model.hoursText)} staff time</p>
     ${who}
     ${flag}
   </article>`;
+}
+
+// Actual orders logged in the "New UK Warehouse Time 2025" Order count tab.
+// Written by the refresh script into actuals.json (no credentials in the page).
+let ACTUALS = null;
+
+export function setActuals(data) {
+  ACTUALS = data && data.days ? data : null;
+}
+
+function actualNumber(value) {
+  return Number(value).toLocaleString("en-GB");
+}
+
+export function actualHtml({ iso, siteId, todayIso }) {
+  if (!iso || !todayIso || iso > todayIso) return "";
+  if (siteId !== "u3" && siteId !== "f2") return "";
+  const isToday = iso === todayIso;
+  const title = isToday ? "Actual orders (so far)" : "Actual orders";
+  const updated = isToday && ACTUALS?.updatedUk
+    ? `<p class="actual-updated">Last updated ${esc(ACTUALS.updatedUk)}</p>`
+    : "";
+  const rec = ACTUALS?.days?.[iso];
+  let body;
+  if (!rec) {
+    body = `<p class="actual-missing">${isToday ? "Not logged yet" : "Not logged"}</p>`;
+  } else if (siteId === "u3") {
+    const ls = rec.u3ls;
+    const ot = rec.u3ot;
+    const total = ls != null && ot != null ? actualNumber(ls + ot) : ls != null ? `${actualNumber(ls)} + Others` : "–";
+    const part = (name, v) => (v == null ? `${name} not logged yet` : `${name} ${actualNumber(v)}`);
+    body = `<p class="actual-orders">${esc(total)}</p>
+    <p class="actual-parts">${esc(part("Lamp shade", ls))} · ${esc(part("Others", ot))}</p>`;
+  } else {
+    body = rec.f2 == null
+      ? `<p class="actual-missing">Not logged yet</p>`
+      : `<p class="actual-orders">${esc(actualNumber(rec.f2))}</p>`;
+  }
+  return `<div class="actual-block" data-actual="${esc(siteId)}" data-date="${esc(iso)}">
+    <p class="actual-kicker">${esc(title)}</p>
+    ${body}
+    ${updated}
+  </div>`;
 }
 
 export function shareHtml({ iso, siteId, siteLabel = "", people = 0 }) {

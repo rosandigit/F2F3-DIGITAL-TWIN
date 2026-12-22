@@ -30,7 +30,7 @@ import {
   morningCrewNames,
 } from "./parser.js?v=fba67";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml } from "./forecast.js?v=fba67";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=actuals1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
@@ -217,10 +217,20 @@ async function boot() {
   await startApp();
 }
 
+async function loadActuals() {
+  try {
+    const response = await fetch(`actuals.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) return;
+    setActuals(await response.json());
+  } catch {
+    // Actual orders are optional; the forecast cards still show without them.
+  }
+}
+
 async function startApp() {
   state.person = isStaff() ? (login.user.person || login.user.name) : (localStorage.getItem(NAME_KEY) || "");
   try {
-    await loadRollingWeeks(true);
+    await Promise.all([loadRollingWeeks(true), loadActuals()]);
     retryQueuedFormIssues();
     render();
     syncTaskTicks();
@@ -869,7 +879,7 @@ function siteBlock(site, key, week) {
   const ticks = iso && !wholeDayHoliday(week, key)
     ? checklistHtml({ iso, siteId: site.id, siteLabel: site.label, compact: true })
     : "";
-  const expected = expectCardHtml({ iso, siteId: site.id, dayKey: key, people: crewCount(week, site.id, key) });
+  const expected = expectCardHtml({ iso, siteId: site.id, dayKey: key, people: crewCount(week, site.id, key), actualsToday: londonTodayIso() });
   const taskForecast = iso ? taskForecastHtml(iso, site.id) : "";
   return `<section class="site ${site.id}"><h3>${esc(site.label)}</h3>${expected}${taskForecast}${ticks}${body}</section>`;
 }
@@ -920,6 +930,7 @@ function expectSitesHtml(week, dayKey, siteIds) {
     siteId,
     dayKey,
     people: crewCount(week, siteId, dayKey),
+    actualsToday: londonTodayIso(),
   })).join("");
 }
 
