@@ -340,7 +340,6 @@ export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact =
       ${dayLine}
       <h4>Expected orders</h4>
       <p class="expect-closed">${esc(model.closedText)}</p>
-      ${actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : ""}
     </article>`;
   }
   const parts = model.parts.length
@@ -384,9 +383,18 @@ function actualNumber(value) {
 }
 
 export function actualHtml({ iso, siteId, todayIso }) {
-  if (!iso || !todayIso || iso > todayIso) return "";
+  if (!iso || !todayIso) return "";
   if (siteId !== "u3" && siteId !== "f2") return "";
   const isToday = iso === todayIso;
+  if (iso > todayIso) {
+    // Future working day (e.g. next week): same compare block, actuals fill in once the refresh adds the date.
+    const pending = siteId === "u3" ? `<p class="actual-parts">Lamp shade – · Others –</p>` : "";
+    return `<div class="actual-block pending" data-actual="${esc(siteId)}" data-date="${esc(iso)}">
+    <p class="actual-kicker">Actual orders</p>
+    <p class="actual-missing">Not started yet</p>
+    ${pending}
+  </div>`;
+  }
   const title = isToday ? "Actual orders (so far)" : "Actual orders";
   const updated = isToday && ACTUALS?.updatedUk
     ? `<p class="actual-updated">Last updated ${esc(ACTUALS.updatedUk)}</p>`
