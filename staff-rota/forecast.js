@@ -357,10 +357,13 @@ export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact =
   return `<article class="expect-card${compact ? " compact" : ""}" data-expect="${esc(siteId)}" data-date="${esc(iso)}">
     <p class="expect-kicker">Expected (forecast)</p>
     ${dayLine}
-    <h4>Expected orders</h4>
+    ${(() => {
+      const act = actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : "";
+      const exp = `<h4>Expected orders</h4>
     <p class="expect-orders">${esc(formatOrders(model.orders))}</p>
-    ${parts}
-    ${actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : ""}
+    ${parts}`;
+      return act ? `<div class="expect-compare"><div class="expect-col">${exp}</div>${act}</div>` : exp;
+    })()}
     ${carry}
     <p>Pick + pack time needed: ${esc(model.hoursText)} staff time</p>
     ${who}

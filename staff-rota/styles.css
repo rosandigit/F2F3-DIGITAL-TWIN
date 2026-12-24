@@ -581,3 +581,8 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 .edit-cancel { background: #eef1f4; border: 1px solid #c5ced6; }
 .edit-save { background: #1f4f8f; color: #fff; border: 1px solid #1f4f8f; }
 .edit-save:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Expected vs actual side by side */
+.expect-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.expect-compare .actual-block { margin-top: 0; padding: 0 0 0 12px; border-top: 0; border-left: 2px dashed var(--line, #d6dbe1); }
+.expect-compare .actual-kicker { font-size: 1.15rem; margin-top: 2px; }
