@@ -30,7 +30,7 @@ import {
   morningCrewNames,
 } from "./parser.js?v=fba67";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=nextwk1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=jan4wk1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";

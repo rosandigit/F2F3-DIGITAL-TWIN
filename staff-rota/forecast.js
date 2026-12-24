@@ -214,6 +214,104 @@ export const FORECAST_DAYS = [
     "f2H": 18.8,
     "u4H": 0.4,
     "movesTo": ""
+  },
+  {
+    "date": "2027-01-04",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 234,
+    "u3ot": 325,
+    "f2": 398,
+    "u4": 21,
+    "u3lsH": 7.9,
+    "u3otH": 6.5,
+    "f2H": 9.7,
+    "u4H": 0.5,
+    "movesTo": ""
+  },
+  {
+    "date": "2027-01-05",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 246,
+    "u3ot": 102,
+    "f2": 336,
+    "u4": 27,
+    "u3lsH": 8.3,
+    "u3otH": 2.1,
+    "f2H": 8.2,
+    "u4H": 0.7,
+    "movesTo": ""
+  },
+  {
+    "date": "2027-01-06",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 196,
+    "u3ot": 112,
+    "f2": 324,
+    "u4": 0,
+    "u3lsH": 6.6,
+    "u3otH": 2.2,
+    "f2H": 7.9,
+    "u4H": 0,
+    "movesTo": ""
+  },
+  {
+    "date": "2027-01-07",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 235,
+    "u3ot": 93,
+    "f2": 334,
+    "u4": 19,
+    "u3lsH": 7.9,
+    "u3otH": 1.9,
+    "f2H": 8.1,
+    "u4H": 0.5,
+    "movesTo": ""
+  },
+  {
+    "date": "2027-01-08",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 167,
+    "u3ot": 126,
+    "f2": 313,
+    "u4": 14,
+    "u3lsH": 5.6,
+    "u3otH": 2.5,
+    "f2H": 7.6,
+    "u4H": 0.4,
+    "movesTo": ""
+  },
+  {
+    "date": "2027-01-09",
+    "status": "closed",
+    "carryFrom": "",
+    "u3ls": 0,
+    "u3ot": 0,
+    "f2": 0,
+    "u4": 0,
+    "u3lsH": 0,
+    "u3otH": 0,
+    "f2H": 0,
+    "u4H": 0,
+    "movesTo": "2027-01-10"
+  },
+  {
+    "date": "2027-01-10",
+    "status": "open",
+    "carryFrom": "",
+    "u3ls": 242,
+    "u3ot": 0,
+    "f2": 458,
+    "u4": 0,
+    "u3lsH": 8.1,
+    "u3otH": 0,
+    "f2H": 11.2,
+    "u4H": 0,
+    "movesTo": ""
   }
 ];
 
@@ -444,11 +542,18 @@ export const TASK_FORECAST = {
   "2026-12-30": { others: 105, fba: 60 },
   "2026-12-31": { others: 93, fba: 50 },
   "2027-01-03": { others: 125.5, fba: 70, carry: "Others includes orders from Fri 1 Jan and Sat 2 Jan." },
+  "2027-01-04": { others: 325, fba: 57 },
+  "2027-01-05": { others: 102.5, fba: 67 },
+  "2027-01-06": { others: 105, fba: 60 },
+  "2027-01-07": { others: 93, fba: 50 },
+  "2027-01-08": { others: 125.5, fba: 82.5 },
+  "2027-01-10": { others: 0, fba: 70 },
 };
 
 const TASK_FORECAST_CLOSED = {
   "2026-12-25": "Tue 29 Dec", "2026-12-26": "Tue 29 Dec", "2026-12-27": "Tue 29 Dec", "2026-12-28": "Tue 29 Dec",
   "2027-01-01": "Sun 3 Jan", "2027-01-02": "Sun 3 Jan",
+  "2027-01-09": "Sun 10 Jan",
 };
 
 // siteId "u3": Others + Unit 3 FBA. siteId "f2": F2&F3 FBA (no FBA log found, so no number).
