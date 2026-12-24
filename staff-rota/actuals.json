@@ -1,8 +1,8 @@
 {
  "source": "LEDSone order management database (booked orders by booking date)",
  "today": "2026-12-24",
- "updatedAt": "2026-12-24T06:51+00:00",
- "updatedUk": "24 Dec 2026, 06:51 UK",
+ "updatedAt": "2026-12-24T09:09+00:00",
+ "updatedUk": "24 Dec 2026, 09:09 UK",
  "days": {
   "2026-10-25": {
    "u3ls": 273,
@@ -265,9 +265,9 @@
    "f2": 115
   },
   "2026-12-24": {
-   "u3ls": 74,
-   "u3ot": 16,
-   "f2": 66
+   "u3ls": 76,
+   "u3ot": 18,
+   "f2": 69
   }
  }
 }
