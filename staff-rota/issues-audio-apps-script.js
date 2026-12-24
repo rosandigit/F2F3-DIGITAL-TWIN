@@ -32,6 +32,8 @@ function doGet(e) {
     payload = { ok: true, linked: backfillRecordingLinks() };
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
+  } else if (params.action === "rotaEditSupport") {
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION };
   } else {
     payload = { ok: true, service: "LEDSone staff issue recordings" };
   }
@@ -126,6 +128,7 @@ function doPost(e) {
   try {
     var body = parseBody(e);
     if (body.action === "taskTick") return saveTaskTick(body);
+    if (body.action === "rotaEdit") return saveRotaEdit(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");
@@ -267,4 +270,257 @@ function json(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+
+// ---- Admin edit of Week grid names ----
+// POST {action:"rotaEdit", admin, auth, tab, site:"u3"|"f2", task, day:"mon".."sun", names:[...],
+//       expected:"<current cell text>", dryRun:true|false}
+// GET  ?action=rotaEditSupport&callback=cb  -> {ok:true, rotaEdit:1} once this version is deployed.
+// Only admins (Manoranjani, Nanthini, Tharsini) may save. The page asks the admin for their password
+// and sends auth = SHA-256 hex of "admin|salt:password"; the script recomputes it from the stored
+// salted password hash, so a copied hash alone is not enough.
+// Writes the grid cell in the week tab and keeps the PER PERSON block of that tab consistent.
+var ROTA_EDIT_VERSION = 1;
+var ROTA_SHEET_ID = "1a9DLFSRaPxNJX4zAzsWJGPXy_GbtC8Nge2qFqLJItsU";
+var ROTA_ADMINS = {
+  "Manoranjani": { salt: "d770e3e364b789b6", hash: "f68e6c686c6463fb06e59461da9f261aff53ce8ed3fe09b5b842f1d370d8ba04" },
+  "Nanthini": { salt: "4f26869290390138", hash: "34281cab3f600ced3dcf68e7fb37c604a3332164d7eccb108824313d1775351d" },
+  "Tharsini": { salt: "cc0e0708ff9368cc", hash: "097416769d7b40c2cc37fa6d822f8b7ebb6e1efb61e9da684e8eddd06f45a761" },
+};
+var ROTA_ALIASES = { chandra: "Chandra", chandira: "Chandra", laxshan: "Laxshan", luxshan: "Laxshan", laxan: "Laxshan" };
+var ROTA_EDIT_LOG = "Rota edits";
+
+function sha256Hex(text) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { var v = (b < 0 ? b + 256 : b).toString(16); return v.length < 2 ? "0" + v : v; }).join("");
+}
+
+function rotaAdminOk(admin, auth) {
+  var name = String(admin || "").trim();
+  var rec = ROTA_ADMINS[name];
+  if (!rec) return false;
+  return sha256Hex(name + "|" + rec.salt + ":" + rec.hash) === String(auth || "").trim().toLowerCase();
+}
+
+function rotaName(name) {
+  var cleaned = String(name || "").trim().replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  return ROTA_ALIASES[cleaned.toLowerCase()] || cleaned;
+}
+
+function rotaSplitNames(text) {
+  var out = [];
+  String(text || "").split(/\s*,\s*|\s*\/\s*|\s+and\s+/i).forEach(function (part) {
+    var n = rotaName(part);
+    if (!n || /^(off|leave|holiday.*)$/i.test(n)) return;
+    if (out.indexOf(n) < 0) out.push(n);
+  });
+  return out;
+}
+
+function rotaNorm(text) {
+  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function rotaSection(value) {
+  var t = String(value || "").trim().toLowerCase().replace(/\s+/g, "");
+  if (t === "unit3") return "u3";
+  if (t === "f2&f3" || t === "f2f3") return "f2";
+  if (t === "perperson") return "person";
+  return "";
+}
+
+function rotaDayKey(header) {
+  var m = String(header || "").trim().match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+\d{1,2}\b/i);
+  return m ? m[1].slice(0, 3).toLowerCase() : "";
+}
+
+// PER PERSON line wording for each grid task.
+var ROTA_TASK_LINES = [
+  [/computer 1/, ["computer 1"]],
+  [/computer 2/, ["computer 2"]],
+  [/machine packing/, ["machine packing"]],
+  [/^packing$/, ["packing"]],
+  [/^others\/fba$/, ["others", "fba"]],
+  [/^others$/, ["others"]],
+  [/^fba$/, ["fba"]],
+  [/vendor picking/, ["vendor picking"]],
+  [/vendor helping/, ["vendor helping"]],
+  [/^vendor$/, ["vendor"]],
+  [/stock transfer/, ["stocks", "stock transfer"]],
+  [/cleaning|tea making/, ["cleaning", "kitchen", "tea"]],
+  [/unit 4 picking/, ["unit 4 picking"]],
+  [/unit 18 to/, ["unit 18", "unit 4 move"]],
+  [/location/, ["location"]],
+  [/return parcel/, ["return parcel"]],
+  [/bin is ready/, ["bin"]],
+  [/delivery planning/, ["delivery planning"]],
+  [/delivery unloading/, ["delivery unloading"]],
+  [/warehouse fitting/, ["warehouse fitting", "fitting"]],
+  [/^stocks\/admin$/, ["stocks/admin", "stocks admin"]],
+  [/^rota$/, ["rota"]],
+  [/maintenance/, ["maintenance"]],
+];
+
+function rotaLineMatchesTask(line, siteId, task) {
+  var text = rotaNorm(line);
+  var m = text.match(/^(u3\/f2f3|f2f3\/u3|u3|f2f3|unit 3|f2&f3)\s+(.+)$/);
+  var body = m ? m[2] : text;
+  if (m) {
+    var pre = m[1].replace(/\s+/g, "");
+    var shared = pre === "u3/f2f3" || pre === "f2f3/u3";
+    var lineSite = (pre === "u3" || pre === "unit3") ? "u3" : "f2";
+    if (!shared && lineSite !== siteId) return false;
+  }
+  var t = rotaNorm(task);
+  var keys = null;
+  for (var i = 0; i < ROTA_TASK_LINES.length; i++) {
+    if (ROTA_TASK_LINES[i][0].test(t)) { keys = ROTA_TASK_LINES[i][1]; break; }
+  }
+  if (!keys) keys = [t];
+  for (var k = 0; k < keys.length; k++) {
+    var key = keys[k];
+    if (body === key || body.indexOf(key) >= 0) {
+      if (key === "vendor" && /helping|picking/.test(body)) continue;
+      if (key === "packing" && /machine/.test(body)) continue;
+      if (key === "fba" && /^others/.test(body)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function rotaDefaultLine(siteId, task) {
+  var code = siteId === "u3" ? "U3" : "F2F3";
+  return code + " " + String(task || "").trim().replace(/\s+/g, " ");
+}
+
+function rotaLines(raw) {
+  var text = String(raw || "").trim();
+  if (/^(off|leave|holiday.*|)$/i.test(text)) return [];
+  return text.split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean);
+}
+
+function saveRotaEdit(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change names." });
+  var tab = String(body.tab || "").trim();
+  if (!/^Week .*\(DRAFT\)$/.test(tab)) return json({ ok: false, error: "Only the draft week tabs can be edited." });
+  var siteId = String(body.site || "");
+  if (siteId !== "u3" && siteId !== "f2") return json({ ok: false, error: "Unknown site." });
+  var task = String(body.task || "").trim();
+  var dayKey = String(body.day || "").trim().toLowerCase();
+  if (!task || !/^(mon|tue|wed|thu|fri|sun)$/.test(dayKey)) return json({ ok: false, error: "Unknown task or day." });
+  var names = [];
+  (Array.isArray(body.names) ? body.names : []).forEach(function (n) {
+    var c = rotaName(n);
+    if (c && names.indexOf(c) < 0) names.push(c);
+  });
+  for (var n = 0; n < names.length; n++) {
+    if (!/^[A-Za-z][A-Za-z .'-]{0,40}$/.test(names[n])) return json({ ok: false, error: "Invalid name." });
+  }
+
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var sheet = book.getSheetByName(tab);
+  if (!sheet) return json({ ok: false, error: "Week tab not found." });
+  var values = sheet.getDataRange().getDisplayValues();
+
+  var section = "";
+  var headerCols = null;
+  var target = null;
+  var dayHeaderText = "";
+  for (var r = 0; r < values.length && !target; r++) {
+    var kind = rotaSection(values[r][0]);
+    if (kind) { section = kind; headerCols = null; continue; }
+    if ((section === "u3" || section === "f2") && /^task\s*\/\s*role$/i.test(String(values[r][0]).trim())) {
+      headerCols = {};
+      for (var c = 1; c < values[r].length; c++) {
+        var k = rotaDayKey(values[r][c]);
+        if (k) headerCols[k] = c;
+      }
+      continue;
+    }
+    if (section === siteId && headerCols && rotaNorm(values[r][0]) === rotaNorm(task) && headerCols[dayKey] != null) {
+      target = { row: r, col: headerCols[dayKey] };
+    }
+  }
+  if (!target) return json({ ok: false, error: "That task row was not found in the sheet." });
+  var current = String(values[target.row][target.col] || "").trim();
+  if (/holiday/i.test(current)) return json({ ok: false, error: "Holiday cells cannot be edited." });
+  if (body.expected != null && String(body.expected).trim() !== current) {
+    return json({ ok: false, conflict: true, current: current, error: "This cell was changed by someone else. Refresh and try again." });
+  }
+
+  var oldNames = rotaSplitNames(current);
+  var useAnd = /\band\b/i.test(current) && !/,/.test(current);
+  var newText = names.length === 2 && useAnd ? names.join(" and ") : names.join(", ");
+
+  var personUpdates = [];
+  var notes = [];
+  var pStart = -1;
+  for (var p = 0; p < values.length; p++) if (rotaSection(values[p][0]) === "person") { pStart = p; break; }
+  if (pStart >= 0) {
+    var ph = -1;
+    for (var q = pStart + 1; q < values.length; q++) if (/^name$/i.test(String(values[q][0]).trim())) { ph = q; break; }
+    var pCol = -1;
+    if (ph >= 0) for (var pc = 1; pc < values[ph].length; pc++) if (rotaDayKey(values[ph][pc]) === dayKey) { pCol = pc; break; }
+    if (ph >= 0 && pCol >= 0) {
+      var rowsByName = {};
+      for (var pr = ph + 1; pr < values.length; pr++) {
+        var pn = rotaName(values[pr][0]);
+        if (pn) rowsByName[pn.toLowerCase()] = pr;
+      }
+      var label = "";
+      Object.keys(rowsByName).forEach(function (key) {
+        rotaLines(values[rowsByName[key]][pCol]).forEach(function (line) {
+          if (!label && rotaLineMatchesTask(line, siteId, task)) label = line;
+        });
+      });
+      if (!label) label = rotaDefaultLine(siteId, task);
+      var removed = oldNames.filter(function (x) { return names.indexOf(x) < 0; });
+      var added = names.filter(function (x) { return oldNames.indexOf(x) < 0; });
+      removed.forEach(function (person) {
+        var row = rowsByName[person.toLowerCase()];
+        if (row == null) return;
+        var lines = rotaLines(values[row][pCol]);
+        var kept = lines.filter(function (l) { return !rotaLineMatchesTask(l, siteId, task); });
+        if (kept.length !== lines.length) personUpdates.push({ row: row, col: pCol, value: kept.join("\n"), person: person });
+      });
+      added.forEach(function (person) {
+        var row = rowsByName[person.toLowerCase()];
+        if (row == null) { notes.push(person + " is not in PER PERSON; only the grid cell was saved."); return; }
+        var lines = rotaLines(values[row][pCol]);
+        if (!lines.some(function (l) { return rotaLineMatchesTask(l, siteId, task); })) lines.push(label);
+        personUpdates.push({ row: row, col: pCol, value: lines.join("\n"), person: person });
+      });
+    }
+  }
+
+  var result = {
+    ok: true,
+    dryRun: Boolean(body.dryRun),
+    cell: { row: target.row + 1, col: target.col + 1, before: current, after: newText },
+    perPerson: personUpdates.map(function (u) { return { row: u.row + 1, col: u.col + 1, person: u.person, before: String(values[u.row][u.col] || ""), after: u.value }; }),
+    notes: notes,
+  };
+  if (body.dryRun) return json(result);
+
+  sheet.getRange(target.row + 1, target.col + 1).setValue(newText);
+  personUpdates.forEach(function (u) { sheet.getRange(u.row + 1, u.col + 1).setValue(u.value); });
+  try {
+    var log = book.getSheetByName(ROTA_EDIT_LOG);
+    if (!log) {
+      log = book.insertSheet(ROTA_EDIT_LOG);
+      log.appendRow(["Timestamp (UK)", "Admin", "Week tab", "Site", "Task", "Day", "Before", "After", "PER PERSON changes"]);
+      log.getRange(1, 1, 1, 9).setFontWeight("bold");
+    }
+    log.appendRow([
+      Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm"),
+      admin, tab, siteId === "u3" ? "Unit 3" : "F2&F3", task, dayKey, current, newText,
+      result.perPerson.map(function (u) { return u.person + ": " + JSON.stringify(u.before) + " -> " + JSON.stringify(u.after); }).join(" | "),
+    ]);
+  } catch (err) { /* log is optional */ }
+  SpreadsheetApp.flush();
+  return json(result);
 }

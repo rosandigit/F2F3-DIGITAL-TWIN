@@ -1,0 +1,432 @@
+// Admin-only editing of the names in the Week grid cells.
+// Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
+// which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
+import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
+import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=fba67";
+
+export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
+
+const edit = {
+  open: false,
+  week: null,
+  siteId: "",
+  task: "",
+  dayKey: "",
+  expected: "",
+  selected: [],
+  password: "",
+  warnings: [],
+  stage: "edit", // edit | confirm | saving
+  message: "",
+  error: "",
+  support: null, // null unknown, true, false
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
+}
+
+export function canEditRota(user) {
+  return Boolean(user && user.role === "admin" && EDIT_ADMINS.includes(user.name));
+}
+
+function norm(text) {
+  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function siteOf(week, siteId) {
+  return week?.sites?.find((site) => site.id === siteId) || null;
+}
+
+function taskOf(week, siteId, taskName) {
+  const site = siteOf(week, siteId);
+  return site?.tasks?.find((task) => norm(task.task) === norm(taskName)) || null;
+}
+
+function cellOf(task, dayKey) {
+  return task?.days?.find((day) => day.key === dayKey) || null;
+}
+
+export function editButtonHtml({ week, siteId, task, day, user }) {
+  if (!canEditRota(user) || !week || week.notReady) return "";
+  if (day.key === "sat" || wholeDayHoliday(week, day.key)) return "";
+  const cell = cellOf(task, day.key);
+  if (!cell || cell.holiday || /holiday/i.test(cell.raw || "")) return "";
+  const names = cell.names || [];
+  const label = names.length ? esc(names.join(", ")) : cell.leave ? "Leave" : cell.off ? esc(cell.raw || "") : '<span class="edit-empty">+ Add</span>';
+  return `<button type="button" class="edit-cell" data-action="rota-edit" data-site="${esc(siteId)}" data-task="${esc(task.task)}" data-day="${esc(day.key)}" title="Change names">${label}<span class="edit-pencil" aria-hidden="true">✎</span></button>`;
+}
+
+function dayLabel(week, dayKey) {
+  for (const site of week.sites || []) {
+    for (const task of site.tasks || []) {
+      const cell = cellOf(task, dayKey);
+      if (cell?.shortLabel) return cell.shortLabel;
+    }
+  }
+  return dayKey;
+}
+
+// Same matching idea as the Apps Script: which PER PERSON line belongs to this grid task.
+const TASK_LINES = [
+  [/computer 1/, ["computer 1"]],
+  [/computer 2/, ["computer 2"]],
+  [/machine packing/, ["machine packing"]],
+  [/^packing$/, ["packing"]],
+  [/^others\/fba$/, ["others", "fba"]],
+  [/^others$/, ["others"]],
+  [/^fba$/, ["fba"]],
+  [/vendor picking/, ["vendor picking"]],
+  [/vendor helping/, ["vendor helping"]],
+  [/^vendor$/, ["vendor"]],
+  [/stock transfer/, ["stocks", "stock transfer"]],
+  [/cleaning|tea making/, ["cleaning", "kitchen", "tea"]],
+  [/unit 4 picking/, ["unit 4 picking"]],
+  [/unit 18 to/, ["unit 18", "unit 4 move"]],
+  [/location/, ["location"]],
+  [/return parcel/, ["return parcel"]],
+  [/bin is ready/, ["bin"]],
+  [/delivery planning/, ["delivery planning"]],
+  [/delivery unloading/, ["delivery unloading"]],
+  [/warehouse fitting/, ["warehouse fitting", "fitting"]],
+  [/^stocks\/admin$/, ["stocks/admin", "stocks admin"]],
+  [/^rota$/, ["rota"]],
+  [/maintenance/, ["maintenance"]],
+];
+
+function lineInfo(line) {
+  const parsed = taskLine(line);
+  const sites = String(parsed.sites || "");
+  return { sites, text: norm(parsed.text || line) };
+}
+
+function lineMatchesTask(line, siteId, task) {
+  const info = lineInfo(line);
+  const shared = /Unit 3/.test(info.sites) && /F2&F3/.test(info.sites);
+  if (info.sites && !shared) {
+    const lineSite = /Unit 3/.test(info.sites) ? "u3" : "f2";
+    if (lineSite !== siteId) return false;
+  }
+  const t = norm(task);
+  let keys = null;
+  for (const [re, list] of TASK_LINES) if (re.test(t)) { keys = list; break; }
+  if (!keys) keys = [t];
+  const body = info.text;
+  for (const key of keys) {
+    if (body === key || body.includes(key)) {
+      if (key === "vendor" && /helping|picking/.test(body)) continue;
+      if (key === "packing" && /machine/.test(body)) continue;
+      if (key === "fba" && /^others/.test(body)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function lineSites(line, fallbackSite) {
+  const info = lineInfo(line);
+  const out = new Set();
+  if (/Unit 3/.test(info.sites)) out.add("u3");
+  if (/F2&F3/.test(info.sites)) out.add("f2");
+  if (!out.size && fallbackSite) out.add(fallbackSite);
+  return out;
+}
+
+// Tasks a person has on a day, from the PER PERSON block when present, otherwise from the grids.
+function personTasksOnDay(week, personName, dayKey) {
+  const person = (week.people || []).find((item) => norm(item.name) === norm(personName));
+  const result = [];
+  if (person && !week.fromGrid) {
+    const day = person.days.find((item) => item.key === dayKey);
+    for (const line of day?.lines || []) {
+      if (/^(off|leave|holiday)/i.test(line.trim())) continue;
+      result.push({ line, sites: lineSites(line) });
+    }
+    return { person, day, tasks: result };
+  }
+  for (const site of week.sites || []) {
+    for (const task of site.tasks || []) {
+      const cell = cellOf(task, dayKey);
+      if (cell && (cell.names || []).some((name) => norm(name) === norm(personName))) {
+        result.push({ line: task.task, sites: new Set([site.id]), siteId: site.id, task: task.task });
+      }
+    }
+  }
+  return { person, day: person?.days?.find((item) => item.key === dayKey), tasks: result };
+}
+
+export function editWarnings(week, siteId, taskName, dayKey, chosen) {
+  const warnings = [];
+  const task = taskOf(week, siteId, taskName);
+  const before = cellOf(task, dayKey)?.names || [];
+  const added = chosen.filter((name) => !before.some((b) => norm(b) === norm(name)));
+  const siteLabel = siteId === "u3" ? "Unit 3" : "F2&F3";
+  for (const name of added) {
+    const { person, day, tasks } = personTasksOnDay(week, name, dayKey);
+    if (person) {
+      const offKeys = dayOffInfo(person.dayOff).keys;
+      const kind = day ? personDayKind(day, week, offKeys) : (offKeys.has(dayKey) ? "off" : "empty");
+      if (kind === "off" || (!day && offKeys.has(dayKey))) warnings.push(`${name} is OFF on this day.`);
+      else if (kind === "leave") warnings.push(`${name} is on leave on this day.`);
+      else if (kind === "holiday") warnings.push(`${name} is on holiday on this day.`);
+    }
+    const already = tasks.some((item) => item.siteId ? (item.siteId === siteId && norm(item.task) === norm(taskName)) : lineMatchesTask(item.line, siteId, taskName));
+    const count = tasks.length + (already ? 0 : 1);
+    if (count > 3) warnings.push(`${name} will have ${count} tasks on this day (more than 3).`);
+    const sites = new Set();
+    tasks.forEach((item) => item.sites.forEach((s) => sites.add(s)));
+    const otherSite = siteId === "u3" ? "f2" : "u3";
+    if (sites.has(otherSite)) warnings.push(`${name} will work at both Unit 3 and F2&F3 on this day (already at ${otherSite === "u3" ? "Unit 3" : "F2&F3"}, now also ${siteLabel}).`);
+  }
+  return warnings;
+}
+
+function nameChoices(week, current) {
+  const names = (week.people || []).map((person) => person.name);
+  for (const site of week.sites || []) for (const task of site.tasks || []) for (const day of task.days || []) for (const n of day.names || []) names.push(n);
+  const out = [];
+  for (const name of [...names, ...current]) if (name && !out.some((x) => norm(x) === norm(name))) out.push(name);
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
+export function openEdit({ week, siteId, task, dayKey }) {
+  const taskObj = taskOf(week, siteId, task);
+  const cell = cellOf(taskObj, dayKey);
+  if (!taskObj || !cell) return false;
+  Object.assign(edit, {
+    open: true, week, siteId, task: taskObj.task, dayKey,
+    expected: cell.raw || "",
+    selected: [...(cell.names || [])],
+    password: "", warnings: [], stage: "edit", message: "", error: "",
+  });
+  checkSupport();
+  return true;
+}
+
+export function editIsOpen() {
+  return edit.open;
+}
+
+async function checkSupport() {
+  if (edit.support !== null) return;
+  try {
+    const data = await jsonp({ action: "rotaEditSupport" });
+    edit.support = Boolean(data && data.ok && Number(data.rotaEdit) >= 1);
+  } catch {
+    edit.support = false;
+  }
+  if (edit.open) rerenderDialog();
+}
+
+function jsonp(params) {
+  const url = (ISSUES_AUDIO_URL || "").trim();
+  return new Promise((resolve, reject) => {
+    if (!url) { reject(new Error("no url")); return; }
+    const cb = "rotaEdit" + Math.random().toString(36).slice(2);
+    const script = document.createElement("script");
+    const timer = setTimeout(() => { cleanup(); reject(new Error("timeout")); }, 15000);
+    function cleanup() { clearTimeout(timer); delete window[cb]; script.remove(); }
+    window[cb] = (data) => { cleanup(); resolve(data); };
+    script.onerror = () => { cleanup(); reject(new Error("load")); };
+    script.src = url + "?" + new URLSearchParams({ ...params, callback: cb, t: String(Date.now()) }).toString();
+    document.head.appendChild(script);
+  });
+}
+
+let rerenderDialog = () => {};
+let afterSave = async () => {};
+let currentUser = () => null;
+
+export function bindEdit({ rerender, reload, user }) {
+  rerenderDialog = rerender;
+  afterSave = reload;
+  currentUser = user;
+}
+
+export function editDialogHtml() {
+  if (!edit.open) return "";
+  const week = edit.week;
+  const siteLabel = edit.siteId === "u3" ? "Unit 3" : "F2&F3";
+  const choices = nameChoices(week, edit.selected);
+  const boxes = choices.map((name) => `<label class="edit-name"><input type="checkbox" data-edit-name="${esc(name)}" ${edit.selected.some((s) => norm(s) === norm(name)) ? "checked" : ""} ${edit.stage === "saving" ? "disabled" : ""}> ${esc(name)}</label>`).join("");
+  const warn = edit.warnings.length
+    ? `<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>${edit.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
+    : "";
+  const support = edit.support === false
+    ? `<p class="edit-note">Saving is not available yet. The saved changes need a one-time update of the rota's Google Apps Script.</p>`
+    : "";
+  const saveLabel = edit.stage === "confirm" ? "Save anyway" : "Save";
+  return `<div class="edit-backdrop" data-edit-backdrop>
+    <div class="edit-dialog" role="dialog" aria-modal="true" aria-label="Change names">
+      <h3>Change names</h3>
+      <p class="edit-where">${esc(siteLabel)} · ${esc(edit.task)} · ${esc(dayLabel(week, edit.dayKey))}</p>
+      <p class="edit-current">Now: ${esc(edit.expected || "(empty)")}</p>
+      <div class="edit-names">${boxes}</div>
+      <p class="hint">Tick everyone who should do this task. Untick all to leave it empty.</p>
+      <label class="edit-pass">Your password <input type="password" id="edit-password" autocomplete="current-password" value="${esc(edit.password)}" ${edit.stage === "saving" ? "disabled" : ""}></label>
+      ${warn}
+      ${support}
+      ${edit.error ? `<p class="edit-error" role="alert">${esc(edit.error)}</p>` : ""}
+      ${edit.message ? `<p class="edit-ok" role="status">${esc(edit.message)}</p>` : ""}
+      <div class="edit-actions">
+        <button type="button" class="edit-cancel" data-action="rota-edit-cancel">${edit.message ? "Close" : "Cancel"}</button>
+        ${edit.message ? "" : `<button type="button" class="edit-save" data-action="rota-edit-save" ${edit.stage === "saving" || edit.support === false ? "disabled" : ""}>${edit.stage === "saving" ? "Saving…" : saveLabel}</button>`}
+      </div>
+    </div>
+  </div>`;
+}
+
+function readDialogInputs() {
+  const root = document.querySelector(".edit-dialog");
+  if (!root) return;
+  edit.selected = [...root.querySelectorAll("[data-edit-name]")].filter((box) => box.checked).map((box) => box.dataset.editName);
+  const pass = root.querySelector("#edit-password");
+  if (pass) edit.password = pass.value;
+}
+
+async function adminAuth(admin, password) {
+  const account = LOGIN_ACCOUNTS.find((item) => item.name === admin);
+  if (!account) return "";
+  const hash = await sha256Hex(account.salt + ":" + String(password || ""));
+  if (hash !== account.hash) return null;
+  return sha256Hex(admin + "|" + account.salt + ":" + account.hash);
+}
+
+async function fetchWeekRows(tab) {
+  const { SHEET_ID } = await import("./config.js?v=audio");
+  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error("sheet");
+  const { parseCsv } = await import("./parser.js?v=fba67");
+  return parseCsv(await response.text());
+}
+
+// Find the grid cell text in raw sheet rows (same layout rules as the Apps Script).
+function rawCellText(rows, siteId, taskName, dayKey) {
+  let section = "";
+  let header = null;
+  for (const row of rows.slice(1)) {
+    const cells = (row || []).map((v) => String(v ?? "").trim());
+    const token = cells[0].toLowerCase().replace(/\s+/g, "");
+    if (token === "unit3") { section = "u3"; header = null; continue; }
+    if (token === "f2&f3" || token === "f2f3") { section = "f2"; header = null; continue; }
+    if (token === "perperson") { section = "person"; continue; }
+    if ((section === "u3" || section === "f2") && /^task\s*\/\s*role$/i.test(cells[0])) {
+      header = {};
+      cells.slice(1).forEach((value, index) => {
+        const m = value.match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+\d{1,2}\b/i);
+        if (m) header[m[1].slice(0, 3).toLowerCase()] = index + 1;
+      });
+      continue;
+    }
+    if (section === siteId && header && norm(cells[0]) === norm(taskName) && header[dayKey] != null) {
+      return cells[header[dayKey]] || "";
+    }
+  }
+  return null;
+}
+
+function sameNames(a, b) {
+  const x = splitNames(a).map(norm).sort();
+  const y = splitNames(b).map(norm).sort();
+  return JSON.stringify(x) === JSON.stringify(y);
+}
+
+export async function handleEditAction(action) {
+  if (action === "rota-edit-cancel") {
+    const saved = Boolean(edit.message);
+    edit.open = false;
+    if (saved) await afterSave();
+    else rerenderDialog();
+    return true;
+  }
+  if (action !== "rota-edit-save") return false;
+  readDialogInputs();
+  const user = currentUser();
+  if (!canEditRota(user)) { edit.error = "Only admins can change names."; rerenderDialog(); return true; }
+  if (edit.support === false) { edit.error = "Saving is not available yet."; rerenderDialog(); return true; }
+  if (edit.stage !== "confirm") {
+    edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, edit.selected);
+    if (edit.warnings.length) {
+      edit.stage = "confirm";
+      edit.error = "";
+      rerenderDialog();
+      return true;
+    }
+  }
+  const auth = await adminAuth(user.name, edit.password);
+  if (auth === null) { edit.error = "Wrong password."; rerenderDialog(); return true; }
+  edit.stage = "saving";
+  edit.error = "";
+  rerenderDialog();
+  const body = {
+    action: "rotaEdit",
+    admin: user.name,
+    auth,
+    tab: edit.week.tabName,
+    site: edit.siteId,
+    task: edit.task,
+    day: edit.dayKey,
+    names: edit.selected,
+    expected: edit.expected,
+  };
+  try {
+    await fetch(ISSUES_AUDIO_URL, {
+      method: "POST",
+      mode: "no-cors",
+      cache: "no-store",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    edit.stage = "edit";
+    edit.error = "Could not reach the sheet. Check the internet and try again.";
+    rerenderDialog();
+    return true;
+  }
+  // The reply cannot be read from the browser, so confirm by reading the cell back.
+  let after = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      const rows = await fetchWeekRows(edit.week.tabName);
+      after = rawCellText(rows, edit.siteId, edit.task, edit.dayKey);
+      if (after != null && sameNames(after, edit.selected.join(", "))) break;
+    } catch { /* retry */ }
+  }
+  if (after != null && sameNames(after, edit.selected.join(", "))) {
+    edit.stage = "edit";
+    edit.message = "Saved to the task sheet.";
+  } else if (after != null && after.trim() !== edit.expected.trim()) {
+    edit.stage = "edit";
+    edit.expected = after.trim();
+    edit.error = "This cell was changed by someone else. Close, refresh and try again.";
+  } else {
+    edit.stage = "edit";
+    edit.error = edit.support === false
+      ? "Saving is not available yet."
+      : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
+  }
+  rerenderDialog();
+  return true;
+}
+
+export function editDialogChanged() {
+  if (!edit.open) return;
+  readDialogInputs();
+  if (edit.stage === "confirm") { edit.stage = "edit"; edit.warnings = []; }
+}
+
+document.addEventListener("change", (event) => {
+  if (event.target.closest && event.target.closest(".edit-dialog [data-edit-name]")) editDialogChanged();
+});
+
+// The dialog lives outside #app, so it handles its own button clicks.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest && event.target.closest("#edit-root [data-action]");
+  if (!button) return;
+  handleEditAction(button.dataset.action);
+});

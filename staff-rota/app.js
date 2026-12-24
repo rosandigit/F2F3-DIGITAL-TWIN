@@ -34,6 +34,7 @@ import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals 
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
 import { rangeFromTab } from "./parser.js?v=fba67";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=edit1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -154,7 +155,16 @@ app.addEventListener("click", (event) => {
     const result = applyTick(button.dataset, state.person);
     render({ keepScroll: true });
     postTick(result);
-  } else if (action === "pdf") {
+  } else if (action === "rota-edit") {
+    const week = currentWeek();
+    if (!canEditRota(login.user) || !week) return;
+    if (openEdit({ week, siteId: button.dataset.site, task: button.dataset.task, dayKey: button.dataset.day })) renderEditDialog();
+    return;
+  } else if (action === "rota-edit-save" || action === "rota-edit-cancel") {
+    handleEditAction(action);
+    return;
+  }
+  if (action === "pdf") {
     downloadWeekPdf(button);
   } else if (action === "grid") {
     const grid = button.dataset.grid;
@@ -648,6 +658,7 @@ function render({ keepScroll = false } = {}) {
   `;
   window.scrollTo(0, y);
   syncCourierTicks(week);
+  renderEditDialog();
 }
 
 function weekButtons(selected) {
@@ -1116,23 +1127,44 @@ function weekTable(site, days, week) {
     return `<th class="${tone}">${esc(day.shortLabel)}${mark}</th>`;
   }).join("");
   const rows = tasks.map((task) => {
-    const cells = days.map((day) => weekCell(task, day, week)).join("");
+    const cells = days.map((day) => weekCell(task, day, week, site.id)).join("");
     return `<tr><th>${esc(task.task)}</th>${cells}</tr>`;
   }).join("");
   return `<section class="site-table ${site.id}"><h3>${esc(site.label)}</h3><div class="week-scroll"><table class="grid-table"><thead><tr><th>Task</th>${head}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-function weekCell(task, day, week) {
+function weekCell(task, day, week, siteId = "") {
   if (day.key === "sat" || wholeDayHoliday(week, day.key)) {
     return `<td class="holiday">Holiday</td>`;
   }
   const cell = task.days.find((item) => item.key === day.key);
+  if (cell && cell.holiday) return `<td class="holiday">Holiday</td>`;
+  const editBtn = siteId && cell ? editButtonHtml({ week, siteId, task, day, user: login.user }) : "";
+  if (editBtn) {
+    const tone = cell.leave && !cell.names.length ? " leave" : "";
+    return `<td class="editable${tone}">${editBtn}</td>`;
+  }
   if (!cell || !cell.raw) return `<td></td>`;
-  if (cell.holiday) return `<td class="holiday">Holiday</td>`;
   if (cell.leave && !cell.names.length) return `<td class="leave">Leave</td>`;
   if (cell.off || !cell.names.length) return `<td></td>`;
   return `<td>${esc(cell.names.join(", "))}</td>`;
 }
+
+function renderEditDialog() {
+  let root = document.querySelector("#edit-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "edit-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = editDialogHtml();
+}
+
+bindEdit({
+  rerender: renderEditDialog,
+  reload: async () => { renderEditDialog(); await refresh(); },
+  user: () => login.user,
+});
 
 function personTable(week, days) {
   if (!week.people.length) return "";
