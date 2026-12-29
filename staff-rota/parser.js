@@ -1125,7 +1125,7 @@ function sequenceOverlaps(rows) {
   return rows.map((r, i) => (repl.has(i) ? repl.get(i) : r));
 }
 
-export function dayTimeline(personName, week, dayKey) {
+function baseDayTimeline(personName, week, dayKey) {
   const parts = personBlocks(personName, week, dayKey);
   const multi = parts.length > 1;
   let rows = [];
@@ -1167,6 +1167,41 @@ export function dayTimeline(personName, week, dayKey) {
   return stampWhen(sequenceOverlaps(withShortLabels(restoreTue29(stampWhen(sequenceOverlaps(plain)), personName, week, dayKey), personName, week, dayKey)));
 }
 
+// Suresh at Unit 3: fixed 7:00-7:30 UK count. Driven by his PER PERSON line.
+function hasMinusDoubtCount(personName, week, dayKey) {
+  if (personName !== "Suresh" || dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
+  if (personOffThatDay(personName, week, dayKey)) return false;
+  const person = (week?.people || []).find((item) => item.name === personName);
+  const day = person?.days.find((item) => item.key === dayKey);
+  return Boolean(day && (day.lines || []).some((line) => {
+    const item = taskLine(line);
+    return /^minus\/doubt stock count$/i.test(item.text.trim()) && (!item.sites || item.sites.includes("Unit 3"));
+  }));
+}
+
+function withMinusDoubtCount(rows) {
+  const start = 7 * 60;
+  const end = 7 * 60 + 30;
+  const out = [{ start, end, kind: "work", label: "Minus/doubt stock count", when: compactRange(start, end) }];
+  for (const row of rows) {
+    if (row.kind === "note") {
+      out.push({ ...row });
+    } else if (row.start < end && row.end > start) {
+      if (row.start < start) out.push({ ...row, end: start });
+      if (row.end > end) out.push({ ...row, start: end });
+    } else {
+      out.push({ ...row });
+    }
+  }
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  return stampWhen(out);
+}
+
+export function dayTimeline(personName, week, dayKey) {
+  const rows = baseDayTimeline(personName, week, dayKey);
+  return hasMinusDoubtCount(personName, week, dayKey) ? withMinusDoubtCount(rows) : rows;
+}
+
 function morningGridNoteRaw(personName, lines, week, dayKey) {
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const half = isHalfDay(dayIso(week, dayKey));
@@ -1191,6 +1226,7 @@ function morningGridNoteRaw(personName, lines, week, dayKey) {
     if (vendor) timed = withVendorPicking(timed);
     if (returns) timed = withReturnParcel(timed, half);
     if (kitchen) timed = withKitchenCleaning(timed, half);
+    if (id === "u3" && hasMinusDoubtCount(personName, week, dayKey)) timed = withMinusDoubtCount(timed);
     const text = timed
       .map((block) => (block.kind === "note" ? `Note: ${block.label}` : `${compactRange(block.start, block.end)} ${block.label}`))
       .join("\n");
@@ -1460,7 +1496,10 @@ function peopleFromGrid(sites) {
 export { DAY_ORDER, DAY_FULL };
 
 export function morningGridNote(personName, lines, week, dayKey) {
-  const text = morningGridNoteRaw(personName, lines, week, dayKey);
+  let text = morningGridNoteRaw(personName, lines, week, dayKey);
+  if (hasMinusDoubtCount(personName, week, dayKey) && !text.includes("Minus/doubt stock count")) {
+    text = compactRange(7 * 60, 7 * 60 + 30) + " Minus/doubt stock count" + (text ? "\n" + text : "");
+  }
   if (!text) return text;
   return text.split("\n").map((line) => {
     const site = line.match(/^(Unit 3|F2&F3)$/);

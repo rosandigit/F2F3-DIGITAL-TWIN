@@ -3,7 +3,7 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=fba67";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=finaljan4";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -174,7 +174,9 @@ export function editWarnings(week, siteId, taskName, dayKey, chosen) {
       else if (kind === "holiday") warnings.push(`${name} is on holiday on this day.`);
     }
     const already = tasks.some((item) => item.siteId ? (item.siteId === siteId && norm(item.task) === norm(taskName)) : lineMatchesTask(item.line, siteId, taskName));
-    const count = tasks.length + (already ? 0 : 1);
+    // Suresh's fixed morning count does not count toward the 3-task limit.
+    const counted = tasks.filter((item) => !/^minus\/doubt stock count$/i.test(lineInfo(item.line).text));
+    const count = counted.length + (already ? 0 : 1);
     if (count > 3) warnings.push(`${name} will have ${count} tasks on this day (more than 3).`);
     const sites = new Set();
     tasks.forEach((item) => item.sites.forEach((s) => sites.add(s)));
@@ -210,11 +212,16 @@ export function editIsOpen() {
   return edit.open;
 }
 
+function finalWeekUnavailable() {
+  return edit.support === true && edit.finalWeeks === false && Boolean(edit.week) && !/\(DRAFT\)$/i.test(String(edit.week.tabName || "").trim());
+}
+
 async function checkSupport() {
-  if (edit.support !== null) return;
+  if (edit.support !== null && !finalWeekUnavailable()) return;
   try {
     const data = await jsonp({ action: "rotaEditSupport" });
     edit.support = Boolean(data && data.ok && Number(data.rotaEdit) >= 1);
+    edit.finalWeeks = Boolean(data && data.finalWeeks);
   } catch {
     edit.support = false;
   }
@@ -255,7 +262,7 @@ export function editDialogHtml() {
   const warn = edit.warnings.length
     ? `<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>${edit.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
     : "";
-  const support = edit.support === false
+  const support = edit.support === false || finalWeekUnavailable()
     ? `<p class="edit-note">Saving is not available yet. The saved changes need a one-time update of the rota's Google Apps Script.</p>`
     : "";
   const saveLabel = edit.stage === "confirm" ? "Save anyway" : "Save";
@@ -273,7 +280,7 @@ export function editDialogHtml() {
       ${edit.message ? `<p class="edit-ok" role="status">${esc(edit.message)}</p>` : ""}
       <div class="edit-actions">
         <button type="button" class="edit-cancel" data-action="rota-edit-cancel">${edit.message ? "Close" : "Cancel"}</button>
-        ${edit.message ? "" : `<button type="button" class="edit-save" data-action="rota-edit-save" ${edit.stage === "saving" || edit.support === false ? "disabled" : ""}>${edit.stage === "saving" ? "Saving…" : saveLabel}</button>`}
+        ${edit.message ? "" : `<button type="button" class="edit-save" data-action="rota-edit-save" ${edit.stage === "saving" || edit.support === false || finalWeekUnavailable() ? "disabled" : ""}>${edit.stage === "saving" ? "Saving…" : saveLabel}</button>`}
       </div>
     </div>
   </div>`;
@@ -300,7 +307,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=fba67");
+  const { parseCsv } = await import("./parser.js?v=finaljan4");
   return parseCsv(await response.text());
 }
 
@@ -347,7 +354,7 @@ export async function handleEditAction(action) {
   readDialogInputs();
   const user = currentUser();
   if (!canEditRota(user)) { edit.error = "Only admins can change names."; rerenderDialog(); return true; }
-  if (edit.support === false) { edit.error = "Saving is not available yet."; rerenderDialog(); return true; }
+  if (edit.support === false || finalWeekUnavailable()) { edit.error = "Saving is not available yet."; rerenderDialog(); return true; }
   if (edit.stage !== "confirm") {
     edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, edit.selected);
     if (edit.warnings.length) {
@@ -406,7 +413,7 @@ export async function handleEditAction(action) {
     edit.error = "This cell was changed by someone else. Close, refresh and try again.";
   } else {
     edit.stage = "edit";
-    edit.error = edit.support === false
+    edit.error = (edit.support === false || finalWeekUnavailable())
       ? "Saving is not available yet."
       : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
   }

@@ -33,7 +33,7 @@ function doGet(e) {
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
   } else if (params.action === "rotaEditSupport") {
-    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION };
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS };
   } else {
     payload = { ok: true, service: "LEDSone staff issue recordings" };
   }
@@ -282,6 +282,7 @@ function json(payload) {
 // salted password hash, so a copied hash alone is not enough.
 // Writes the grid cell in the week tab and keeps the PER PERSON block of that tab consistent.
 var ROTA_EDIT_VERSION = 1;
+var ROTA_EDIT_FINAL_WEEKS = true;
 var ROTA_SHEET_ID = "1a9DLFSRaPxNJX4zAzsWJGPXy_GbtC8Nge2qFqLJItsU";
 var ROTA_ADMINS = {
   "Manoranjani": { salt: "d770e3e364b789b6", hash: "f68e6c686c6463fb06e59461da9f261aff53ce8ed3fe09b5b842f1d370d8ba04" },
@@ -406,7 +407,7 @@ function saveRotaEdit(body) {
   var admin = String(body.admin || "").trim();
   if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change names." });
   var tab = String(body.tab || "").trim();
-  if (!/^Week .*\(DRAFT\)$/.test(tab)) return json({ ok: false, error: "Only the draft week tabs can be edited." });
+  if (!(/^(Week .*\(DRAFT\))$/.test(tab) || /^Week \d{2}\.\d{2}\.\d{4} - \d{2}\.\d{2}\.\d{4}$/.test(tab))) return json({ ok: false, error: "Only weekly rota tabs can be edited." });
   var siteId = String(body.site || "");
   if (siteId !== "u3" && siteId !== "f2") return json({ ok: false, error: "Unknown site." });
   var task = String(body.task || "").trim();

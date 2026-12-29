@@ -28,13 +28,13 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=fba67";
+} from "./parser.js?v=finaljan4";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
 import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=jan4wk1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=fba67";
+import { rangeFromTab } from "./parser.js?v=finaljan4";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=edit1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=finaljan4";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -772,7 +772,8 @@ function dayCard(day, offKeys, today, week, personName) {
 function timelineHeading(lines, rows = []) {
   const timed = rows.filter((row) => row.kind !== "note");
   // A day whose only timed work is kitchen cleaning gets the kitchen heading, whatever else is listed.
-  if (timed.length && timed.every((row) => /kitchen/i.test(row.label) || row.kind === "break")) {
+  const headingRows = timed.filter((row) => row.label !== "Minus/doubt stock count");
+  if (headingRows.length && headingRows.every((row) => /kitchen/i.test(row.label) || row.kind === "break")) {
     const site = (lines || []).map((line) => taskLine(line).sites).find(Boolean);
     return (site ? site + " " : "") + "Kitchen cleaning timeline";
   }
