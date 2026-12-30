@@ -140,7 +140,17 @@
       const keepLocal = (k) => {
         if (k.startsWith("VOICE|")) return voiceProtected(k, pollStart);
         const st = allocLocal.get(k);
-        return !!st && (allocProtected(k) || pollStart <= (st.confirmedAt || 0));
+        if (!st) return false;
+        if (st.status !== "saved" || pollStart <= (st.confirmedAt || 0)) return true;
+        if (!allocProtected(k)) return false;
+        // A later saved change from another session, including a reset, wins immediately.
+        const remote = (data.ticks || {})[k];
+        if (remote && st.serverMs && Number(remote.ms) > Number(st.serverMs) &&
+            String(remote.who) !== String(st.entry.who)) return false;
+        // Older versions reset by making the row inactive. A poll started after our
+        // confirmation reads the current sheet, so accept that reset as well.
+        if (!remote && !st.entry.off && parseAlloc(st.entry)) return false;
+        return true;
       };
       for (const k of Object.keys(ticks)) {
         if (k.startsWith(prefix) || ((k.startsWith(aprefix) || k.startsWith(vprefix)) && !keepLocal(k))) delete ticks[k];
@@ -863,11 +873,32 @@
   // ---------- Products view: per-product allocation (Unit 3 -> F2F3 shelf -> F2F3 pallet) ----------
   // Saved in the same Ticks sheet through the existing script, as one row per product:
   //   Key "ALLOC|<container>|<sku>", Ticked TRUE, Who "A1~<unit3 boxes>~<shelf target>~<name>".
-  // Resetting to the plan writes Ticked FALSE, so the row stops being returned.
+  // Resetting to the plan writes an active RESET~<name> row with a server timestamp.
+  // Older resets wrote Ticked FALSE; both mean the original plan.
   let prodFilter = "all"; // all | u3 | bal
 
   function allocKey(cId, sku) { return `ALLOC|${cId}|${sku}`; }
   function isAllocKey(k) { return k.startsWith("ALLOC|"); }
+
+  const resetConfirm = new Set();
+  function isResetRow(v) {
+    return !!v && !v.off && String(v.who || "").startsWith("RESET~");
+  }
+  function resetControls(c, p, changed) {
+    const k = allocKey(c.id, p.s);
+    if (!changed) {
+      resetConfirm.delete(k);
+      return "";
+    }
+    if (resetConfirm.has(k)) {
+      return `<div class="reset-confirm" role="group" aria-label="Confirm reset to plan">
+        <span>Reset to plan?</span>
+        <button type="button" class="reset-btn reset-yes" data-act="reset-yes">Yes</button>
+        <button type="button" class="reset-btn" data-act="reset-no">No</button>
+      </div>`;
+    }
+    return `<button type="button" class="reset-btn" data-act="reset">Reset to plan</button>`;
+  }
 
   function parseAlloc(v) {
     if (!v) return null;
@@ -1193,9 +1224,12 @@
         </div>`;
     }
 
+    const resetRow = ticks[allocKey(c.id, p.s)];
     const by = a.saved
       ? `<div class="set-by">Set by <b>${esc(a.saved.by)}</b> · ${esc(a.saved.at)}</div>`
-      : `<div class="set-by plan">Plan default</div>`;
+      : isResetRow(resetRow)
+        ? `<div class="set-by plan">Plan default · Reset by <b>${esc(String(resetRow.who).slice(6))}</b> · ${esc(tickTime(resetRow))}</div>`
+        : `<div class="set-by plan">Plan default</div>`;
     const changed = !!a.saved;
 
     card.innerHTML = `
@@ -1217,7 +1251,7 @@
         </div>
       </div>
       ${flow}
-      <div class="pcard-foot">${by}<span class="save-holder">${allocStatusHtml(allocKey(c.id, p.s))}</span>${changed ? `<button type="button" class="reset-btn" data-act="reset">Reset to plan</button>` : ""}</div>`;
+      <div class="pcard-foot">${by}<span class="save-holder">${allocStatusHtml(allocKey(c.id, p.s))}</span>${resetControls(c, p, changed)}</div>`;
 
     const imgEl = card.querySelector("img.pthumb");
     if (imgEl) imgEl.addEventListener("click", () => { $("zoomImg").src = img; $("zoomModal").classList.remove("hidden"); });
@@ -1273,18 +1307,20 @@
     let index = 0;
     for (const p of list) {
       const k = allocKey(c.id, p.s);
-      const sig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", ticks[k] ? ticks[k].ms : 0]);
+      if (!parseAlloc(ticks[k])) resetConfirm.delete(k);
+      const sig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", ticks[k] ? ticks[k].ms : 0, resetConfirm.has(k)]);
       let card = existing.get(p.s);
       if (!card || card.dataset.sig !== sig) {
         // Ignore timestamp-only changes from server confirmation when the value is the same.
-        const valueSig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : ""]);
+        const valueSig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", resetConfirm.has(k)]);
         if (card && card.dataset.valueSig === valueSig && document.activeElement && card.contains(document.activeElement) && document.activeElement.classList.contains("step-in")) {
           card.dataset.sig = sig;
         } else {
           const fresh = productCard(c, p);
           fresh.dataset.sig = sig;
           fresh.dataset.valueSig = valueSig;
-          if (card && document.activeElement && card.contains(document.activeElement) && document.activeElement.classList.contains("step-in")) {
+          const restoredPlan = !parseAlloc(ticks[k]);
+          if (card && !restoredPlan && document.activeElement && card.contains(document.activeElement) && document.activeElement.classList.contains("step-in")) {
             card = patchFocusedCard(card, fresh);
           } else if (card) {
             card.replaceWith(fresh);
@@ -1402,7 +1438,7 @@
     }
     if (s && s.status === "saving") return `<span class="save-status save-saving" role="status">Saving…</span>`;
     if (s && s.status === "saved") return `<span class="save-status save-ok" role="status">Saved ✓</span>`;
-    if (parseAlloc(ticks[k])) return `<span class="save-status save-ok">Saved ✓</span>`;
+    if (parseAlloc(ticks[k]) || isResetRow(ticks[k])) return `<span class="save-status save-ok">Saved ✓</span>`;
     return "";
   }
 
@@ -1432,12 +1468,12 @@
       ? encodeURIComponent(JSON.stringify(custom.map((r) => [r.id, r.n]))).replace(/~/g, "%7E")
       : "";
     const entry = reset
-      ? { who: who, at: "", ms: now, off: true }
+      ? { who: `RESET~${who}`, at: slNow(), ms: now }
       : { who: custom ? `A3~${u}~${encoded}~${payload}~${who}` : `A2~${u}~${encoded}~${who}`, at: slNow(), ms: now };
-    if (reset) delete ticks[k]; else ticks[k] = entry;
+    ticks[k] = entry;
     allocLocal.set(k, {
       entry, sku: p.s, cId, rev: ++allocRev, editedAt: now,
-      status: "saving", due: now + 700, confirmedAt: 0
+      status: "saving", due: reset ? now : now + 700, confirmedAt: 0
     });
     saveLocalTicks();
     persistPendingAlloc();
@@ -1523,6 +1559,7 @@
         if (allocMatches(b.entry, remote[b.k])) {
           s.status = "saved";
           s.confirmedAt = Date.now();
+          s.serverMs = Number((remote[b.k] && remote[b.k].ms) || written.ms) || 0;
           if (!b.entry.off) ticks[b.k] = remote[b.k];
         } else {
           failed = true;
@@ -1581,7 +1618,21 @@
     else if (act === "all") changeUnit(p, p.tot);
     else if (act === "sh+") changeRefill(p, a.shelf + 1);
     else if (act === "sh-") changeRefill(p, a.shelf - 1);
-    else if (act === "reset") setAlloc(p, p.u3, null, true);
+    else if (act === "reset" || act === "reset-no" || act === "reset-yes") {
+      const k = allocKey(c.id, p.s);
+      const active = document.activeElement;
+      if (active && card.contains(active) && active.matches("input")) active.blur();
+      if (act === "reset") {
+        if (parseAlloc(ticks[k])) resetConfirm.add(k);
+        render();
+      } else if (act === "reset-no") {
+        resetConfirm.delete(k);
+        render();
+      } else if (resetConfirm.has(k)) {
+        resetConfirm.delete(k);
+        setAlloc(p, p.u3, null, true);
+      }
+    }
     else if (act === "pal-add") {
       const rows = editablePallets(a);
       if (!rows.length || rows.length >= 20) return;
@@ -2041,7 +2092,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1201", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1315", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2054,7 +2105,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1201";
+  const PAGE_VERSION = "20261230-1315";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
