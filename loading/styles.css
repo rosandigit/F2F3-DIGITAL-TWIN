@@ -438,3 +438,39 @@ details.fin-pal summary { padding: 10px 14px; font-weight: 700; font-size: 13.5p
 .reset-confirm > span { flex: 1; }
 .reset-confirm .reset-btn { min-width: 52px; min-height: 44px; font-size: 15px; }
 .reset-confirm .reset-yes { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+
+/* Product images in Final list and entered pallet lists */
+.sku-with-img { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sku-with-img-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sku-thumb-btn {
+  flex: 0 0 52px; width: 52px; height: 52px; padding: 2px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: zoom-in;
+}
+.sku-thumb-btn img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.sku-thumb-empty { font-size: 10px; color: var(--muted); text-align: center; cursor: default; }
+.fin-desc { margin-top: 2px; font-size: 12px; line-height: 1.3; color: var(--muted); white-space: normal; max-width: 240px; }
+
+@media (max-width: 900px) {
+  #content .final-table { display: block; width: 100%; }
+  #content .pallet .tbl-wrap { overflow: visible; }
+  #content .final-table thead { display: none; }
+  #content .final-table tbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px; }
+  #content .final-table tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 8px;
+    padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: #fff; min-width: 0;
+  }
+  #content .final-table td {
+    display: block; min-width: 0; padding: 0; border: 0; white-space: normal;
+    overflow-wrap: anywhere; text-align: left;
+  }
+  #content .final-table td[data-label]:not(.final-first)::before {
+    content: attr(data-label); display: block; margin-bottom: 2px;
+    font-size: 10.5px; font-weight: 600; text-transform: uppercase; color: var(--muted);
+  }
+  #content .final-table td.final-first { grid-column: 1 / -1; }
+  #content .final-table td.final-loc { grid-column: span 2; }
+  #content .final-table td.final-wide { grid-column: span 2; }
+  .fin-desc { max-width: none; }
+  details.fin-pal summary { min-height: 44px; box-sizing: border-box; overflow-wrap: anywhere; }
+}

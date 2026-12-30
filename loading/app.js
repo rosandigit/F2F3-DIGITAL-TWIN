@@ -1091,6 +1091,14 @@
     if (e.type === "change" && inp.isConnected) inp.value = String(count);
   }
 
+  function skuWithImage(sku, extra = "") {
+    const img = DATA.imgs[sku] || "";
+    const thumb = img
+      ? `<button type="button" class="sku-thumb-btn" data-zoom-sku="${esc(sku)}" aria-label="Zoom image of ${esc(sku)}"><img src="${img}" alt="${esc(sku)}" width="52" height="52" loading="lazy"></button>`
+      : `<span class="sku-thumb-btn sku-thumb-empty">No image</span>`;
+    return `<div class="sku-with-img">${thumb}<div class="sku-with-img-text"><b>${esc(sku)}</b>${extra}</div></div>`;
+  }
+
   function assignedPalletSection(c) {
     const groups = new Map();
     const q = view === "f2" ? query.trim().toLowerCase() : "";
@@ -1125,9 +1133,9 @@
         <div class="assigned-group">
           <div class="assigned-title">Pallet no. <b>${esc(id || "—")}</b> · ${rows.reduce((s, r) => s + r.x.n, 0)} ${rows.reduce((s, r) => s + r.x.n, 0) === 1 ? "box" : "boxes"}</div>
           ${rows.map(({ p, x, a }) => `<div class="assigned-item">
-            <div><b>${esc(p.s)}</b> · ${x.n} box${x.n === 1 ? "" : "es"}</div>
+            ${skuWithImage(p.s, ` · ${x.n} box${x.n === 1 ? "" : "es"}
             <div class="ploc">${palletLocText(p)}</div>
-            <div class="set-by">Set by <b>${esc(a.saved.by)}</b> · ${esc(a.saved.at)}</div>
+            <div class="set-by">Set by <b>${esc(a.saved.by)}</b> · ${esc(a.saved.at)}</div>`)}
           </div>`).join("")}
         </div>`).join("")}</div>`;
     return sec;
@@ -1950,14 +1958,14 @@
 
   function renderFinal(c, root) {
     const box = document.createElement("div");
-    box.className = "pallet";
+    box.className = "pallet final-summary";
     box.innerHTML = `
       <div class="pallet-head">
         <div class="pallet-title">Final Summary — ${esc(c.label)}</div>
         <div class="pallet-meta">${c.pallets.length} pallets total</div>
       </div>
       <div class="tbl-wrap">
-        <table>
+        <table class="final-table">
           <thead>
             <tr>
               <th>Pallet</th><th>Type</th><th>Supplier(s)</th>
@@ -1969,14 +1977,14 @@
             ${c.pallets.map((p) => {
               const d = palletTickedCount(p);
               return `<tr>
-                <td><b>${esc(p.id)}</b></td>
-                <td><span class="pill-type pill-${p.kind}">${KIND_LABEL[p.kind]}</span></td>
-                <td>${esc(p.sup)}</td>
-                <td class="num">${p.boxes}</td>
-                <td class="num">${p.pcs.toLocaleString()}</td>
-                <td class="num">${p.h.toFixed(2)} m</td>
-                <td class="num">${p.kg.toFixed(1)} kg</td>
-                <td class="num" style="font-weight:700;color:${d === p.boxes ? "var(--green)" : "inherit"}">${d} / ${p.boxes}</td>
+                <td class="final-first" data-label="Pallet"><b>${esc(p.id)}</b></td>
+                <td data-label="Type"><span class="pill-type pill-${p.kind}">${KIND_LABEL[p.kind]}</span></td>
+                <td class="final-wide" data-label="Supplier">${esc(p.sup)}</td>
+                <td class="num" data-label="Boxes">${p.boxes}</td>
+                <td class="num" data-label="Pieces">${p.pcs.toLocaleString()}</td>
+                <td class="num" data-label="Height">${p.h.toFixed(2)} m</td>
+                <td class="num" data-label="Weight">${p.kg.toFixed(1)} kg</td>
+                <td class="num" data-label="Ticked" style="font-weight:700;color:${d === p.boxes ? "var(--green)" : "inherit"}">${d} / ${p.boxes}</td>
               </tr>`;
             }).join("")}
           </tbody>
@@ -1994,7 +2002,7 @@
       det.innerHTML = `
         <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h.toFixed(2)} m · ${esc(p.sup)})</summary>
         <div class="tbl-wrap">
-          <table>
+          <table class="final-table">
             <thead>
               <tr><th>SKU</th><th class="num">Ctn</th><th class="num">Pcs</th><th>Box (cm)</th><th>Layers</th><th>Location</th><th class="num">Ticked</th><th>Who</th></tr>
             </thead>
@@ -2007,14 +2015,14 @@
                   if (t && t.who) whos.add(t.who);
                 }
                 return `<tr>
-                  <td><b>${esc(ln.s)}</b></td>
-                  <td class="num">${ln.c}</td>
-                  <td class="num">${ln.q.toLocaleString()}</td>
-                  <td>${esc(ln.d)}</td>
-                  <td>${esc(ln.l)}</td>
-                  <td>${esc(ln.loc || "—")}${assignedLineText(c, ln.s) ? `<div class="assigned-inline">Entered pallet no.: <b>${assignedLineText(c, ln.s)}</b></div>` : ""}</td>
-                  <td class="num" style="font-weight:700;color:${k === ln.c ? "var(--green)" : "inherit"}">${k} / ${ln.c}</td>
-                  <td>${esc([...whos].join(", ") || "—")}</td>
+                  <td class="final-first"><div class="fin-sku">${skuWithImage(ln.s, `<div class="fin-desc">${esc(ln.n || "")}</div>`)}</div></td>
+                  <td class="num" data-label="Ctn">${ln.c}</td>
+                  <td class="num" data-label="Pcs">${ln.q.toLocaleString()}</td>
+                  <td data-label="Box (cm)">${esc(ln.d)}</td>
+                  <td data-label="Layers">${esc(ln.l)}</td>
+                  <td class="final-loc" data-label="Location">${esc(ln.loc || "—")}${assignedLineText(c, ln.s) ? `<div class="assigned-inline">Entered pallet no.: <b>${assignedLineText(c, ln.s)}</b></div>` : ""}</td>
+                  <td class="num" data-label="Ticked" style="font-weight:700;color:${k === ln.c ? "var(--green)" : "inherit"}">${k} / ${ln.c}</td>
+                  <td data-label="Who">${esc([...whos].join(", ") || "—")}</td>
                 </tr>`;
               }).join("")}
             </tbody>
@@ -2092,7 +2100,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1315", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1721", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2105,7 +2113,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1315";
+  const PAGE_VERSION = "20261230-1721";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
@@ -2155,6 +2163,16 @@
     if (!b) return;
     prodFilter = b.dataset.p;
     render();
+  });
+  $("content").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-zoom-sku]");
+    if (!btn) return;
+    const sku = btn.dataset.zoomSku;
+    const img = DATA && DATA.imgs[sku];
+    if (!img) return;
+    $("zoomImg").src = img;
+    $("zoomImg").alt = sku;
+    $("zoomModal").classList.remove("hidden");
   });
   $("content").addEventListener("click", onProductAction);
   $("content").addEventListener("click", onVoiceClick);
