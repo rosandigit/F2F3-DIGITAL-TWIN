@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>UK Containers — Unit 3 &amp; F2F3 Pallet Loading</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="./styles.css?v=20261230-0940">
 </head>
 <body>
   <!-- Password Gate -->
@@ -22,16 +23,22 @@
   </div>
 
   <!-- Name Picker Modal -->
-  <div id="nameModal" class="overlay hidden">
-    <div class="modal">
-      <h2>Who is ticking?</h2>
-      <p>Pick your name so everyone sees who loaded each carton and when.</p>
+  <div id="nameModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="nameTitle">
+    <div class="name-panel">
+      <h2 id="nameTitle">Who are you?</h2>
+      <p>Tap your name. Every carton you tick will show your name and the time.</p>
       <div id="namePills" class="name-grid"></div>
-      <div class="row" style="margin-bottom:10px">
-        <input id="customName" class="field" type="text" placeholder="Or type a new name...">
-        <button id="addNameBtn" class="btn primary">Add</button>
+      <div id="addNameArea" class="add-name-area">
+        <button id="showAddNameBtn" class="btn add-name-toggle" type="button">+ Add name</button>
+        <div id="addNameForm" class="row hidden">
+          <input id="customName" class="field" type="text" maxlength="40" placeholder="Enter your name" aria-label="New name">
+          <button id="addNameBtn" class="btn primary" type="button">Add and continue</button>
+        </div>
       </div>
-      <button id="closeNameBtn" class="btn" style="width:100%">Done</button>
+      <label class="remember-name" for="rememberName">
+        <input id="rememberName" type="checkbox"> Remember me on this device
+      </label>
+      <button id="closeNameBtn" class="btn hidden" type="button">Cancel — keep current name</button>
     </div>
   </div>
 
@@ -65,8 +72,8 @@
           <span>UK Pallet Loading</span>
           <select id="containerSel" class="sel" aria-label="Select container"></select>
         </div>
+        <button id="whoBtn" class="btn primary who-btn" type="button" title="Switch name">Choose name</button>
         <div class="row" style="flex-wrap:wrap">
-          <button id="whoBtn" class="badge" type="button">Name: —</button>
           <button id="syncBadge" class="badge warn" type="button">Local only</button>
           <button id="refreshBtn" class="btn small" type="button">Refresh</button>
           <button id="lockBtn" class="btn small" type="button" title="Lock page">Lock</button>
@@ -111,7 +118,7 @@
     </main>
   </div>
 
-  <script src="./config.js"></script>
-  <script src="./app.js"></script>
+  <script src="./config.js?v=20261230-0940"></script>
+  <script src="./app.js?v=20261230-0940"></script>
 </body>
 </html>

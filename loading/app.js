@@ -1,7 +1,8 @@
 (() => {
   const CFG = window.LOADING_CONFIG || {};
   const LS_PWD = "ukload_pwd_v1";
-  const LS_WHO = "ukload_who_v1";
+  // Only a name saved with "Remember me" is kept between visits.
+  const LS_WHO = "ukload_who_remembered_v2";
   const LS_NAMES = "ukload_names_v1";
   const LS_TICKS = "ukload_ticks_v1";
   const LS_SYNC = "ukload_sync_url_v1";
@@ -29,14 +30,32 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Use browser storage when available; otherwise keep values in memory for this visit.
+  const memoryStore = new Map();
+  const failedWrites = new Set();
+  let storageAvailable = true;
+  try {
+    window.localStorage.setItem("ukload_storage_test", "1");
+    window.localStorage.removeItem("ukload_storage_test");
+  } catch { storageAvailable = false; }
+
   function lsGet(k, def = "") {
-    try { return localStorage.getItem(k) ?? def; } catch { return def; }
+    if (storageAvailable && !failedWrites.has(k)) {
+      try { return window.localStorage.getItem(k) ?? def; }
+      catch { storageAvailable = false; }
+    }
+    return memoryStore.has(k) ? memoryStore.get(k) : def;
   }
   function lsSet(k, v) {
-    try { localStorage.setItem(k, v); } catch {}
+    memoryStore.set(k, String(v));
+    if (!storageAvailable) return;
+    try { window.localStorage.setItem(k, String(v)); failedWrites.delete(k); }
+    catch { failedWrites.add(k); /* keep the in-memory copy */ }
   }
   function lsDel(k) {
-    try { localStorage.removeItem(k); } catch {}
+    memoryStore.delete(k);
+    failedWrites.delete(k);
+    try { window.localStorage.removeItem(k); } catch {}
   }
 
   function slNow() {
@@ -80,7 +99,7 @@
     who = lsGet(LS_WHO, "");
     try {
       const saved = JSON.parse(lsGet(LS_NAMES, "[]"));
-      const set = new Set([...(CFG.DEFAULT_NAMES || ["Mano", "Nanthu"]), ...saved]);
+      const set = new Set([...(CFG.DEFAULT_NAMES || ["Mano", "Nanthu"]), ...(Array.isArray(saved) ? saved : [])]);
       names = [...set];
     } catch {
       names = [...(CFG.DEFAULT_NAMES || ["Mano", "Nanthu"])];
@@ -295,7 +314,7 @@
   function render() {
     if (!DATA) return;
     const c = getContainer();
-    $("whoBtn").textContent = who ? `Name: ${who}` : "Pick name";
+    $("whoBtn").textContent = who ? `${who} · Switch name` : "Choose your name";
     renderSummary(c);
     renderControls(c);
 
@@ -521,6 +540,15 @@
     }
   }
 
+  function chooseName(nm) {
+    who = nm;
+    if ($("rememberName").checked) lsSet(LS_WHO, who);
+    else lsDel(LS_WHO);
+    $("customName").value = "";
+    $("nameModal").classList.add("hidden");
+    render();
+  }
+
   function openNameModal() {
     const wrap = $("namePills");
     wrap.innerHTML = "";
@@ -529,15 +557,15 @@
       b.type = "button";
       b.className = "name-pill" + (nm === who ? " active" : "");
       b.textContent = nm;
-      b.addEventListener("click", () => {
-        who = nm;
-        lsSet(LS_WHO, who);
-        $("nameModal").classList.add("hidden");
-        render();
-      });
+      b.addEventListener("click", () => chooseName(nm));
       wrap.appendChild(b);
     }
+    $("rememberName").checked = !!lsGet(LS_WHO, "");
+    $("addNameForm").classList.add("hidden");
+    $("showAddNameBtn").classList.remove("hidden");
+    $("closeNameBtn").classList.toggle("hidden", !who);
     $("nameModal").classList.remove("hidden");
+    $("nameModal").scrollTop = 0;
   }
 
   function startApp(payload) {
@@ -566,8 +594,9 @@
     pollTimer = setInterval(pollRemote, CFG.POLL_MS || 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) pollRemote(); });
 
-    render();
+    // Show the picker before drawing the pallets so it is always presented.
     if (!who) openNameModal();
+    render();
   }
 
   async function tryUnlock(password, save) {
@@ -576,12 +605,19 @@
     $("unlockBtn").disabled = true;
     $("unlockBtn").textContent = "Unlocking...";
     try {
-      const res = await fetch("./data.enc.json", { cache: "no-cache" });
+      const res = await fetch("./data.enc.json?v=20261230-0940", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load encrypted data");
       const enc = await res.json();
       const payload = await decryptPayload(enc, password);
       if (save) lsSet(LS_PWD, password);
-      startApp(payload);
+      else lsDel(LS_PWD);
+      try {
+        startApp(payload);
+      } catch (startErr) {
+        console.error(startErr);
+        errEl.textContent = "The page could not finish loading. Please reload.";
+        errEl.classList.remove("hidden");
+      }
     } catch (e) {
       errEl.textContent = "Wrong password. Please try again.";
       errEl.classList.remove("hidden");
@@ -642,19 +678,23 @@
   });
 
   $("whoBtn").addEventListener("click", openNameModal);
-  $("closeNameBtn").addEventListener("click", () => $("nameModal").classList.add("hidden"));
+  $("closeNameBtn").addEventListener("click", () => {
+    if (who) $("nameModal").classList.add("hidden");
+  });
+  $("showAddNameBtn").addEventListener("click", () => {
+    $("showAddNameBtn").classList.add("hidden");
+    $("addNameForm").classList.remove("hidden");
+    $("customName").focus();
+  });
   $("addNameBtn").addEventListener("click", () => {
     const v = $("customName").value.trim();
     if (!v) return;
-    if (!names.includes(v)) {
+    const existing = names.find((n) => n.toLowerCase() === v.toLowerCase());
+    if (!existing) {
       names.push(v);
       lsSet(LS_NAMES, JSON.stringify(names));
     }
-    who = v;
-    lsSet(LS_WHO, who);
-    $("customName").value = "";
-    $("nameModal").classList.add("hidden");
-    render();
+    chooseName(existing || v);
   });
   $("customName").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("addNameBtn").click();
@@ -693,6 +733,14 @@
   });
 
   $("zoomModal").addEventListener("click", () => $("zoomModal").classList.add("hidden"));
+
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted && DATA && !lsGet(LS_WHO, "")) {
+      who = "";
+      openNameModal();
+      render();
+    }
+  });
 
   // Auto-unlock if remembered
   const savedPwd = lsGet(LS_PWD, "");
