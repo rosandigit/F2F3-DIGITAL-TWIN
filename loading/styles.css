@@ -350,3 +350,41 @@ details.fin-pal summary { padding: 10px 14px; font-weight: 700; font-size: 13.5p
 .save-ok { background: #dcfce7; color: #166534; }
 .save-error { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; min-height: 44px; font-size: 14px; }
 .prow-sh .chip { white-space: normal; }
+
+/* Voice notes */
+.prod-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 601px) { .prod-seg { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.voice-box { display: flex; flex-direction: column; gap: 8px; }
+.voice-item {
+  border: 2px solid #f59e0b; background: #fffbeb; border-radius: 12px;
+  padding: 10px; display: flex; flex-direction: column; gap: 7px;
+}
+.voice-badge {
+  align-self: flex-start; background: #f59e0b; color: #1f1300;
+  border-radius: 999px; padding: 5px 11px; font-size: 15px; font-weight: 800;
+}
+.voice-meta { font-size: 14px; overflow-wrap: anywhere; }
+.voice-actions { display: flex; gap: 8px; }
+.voice-btn {
+  flex: 1 1 0; min-width: 0; min-height: 48px; border-radius: 10px;
+  border: 1.5px solid #cbd5e1; background: #fff; font-size: 15px; font-weight: 700;
+}
+.voice-play { background: #047857; border-color: #047857; color: #fff; flex: 2 1 0; }
+.voice-del { color: #b91c1c; border-color: #fca5a5; }
+.voice-record {
+  width: 100%; min-height: 50px; border-radius: 12px;
+  border: 1.5px solid #0284c7; background: #f0f9ff; color: #075985;
+  font-size: 16px; font-weight: 800;
+}
+.voice-record.recording { background: #dc2626; border-color: #dc2626; color: #fff; }
+.voice-record:disabled { opacity: .55; cursor: default; }
+.voice-timer { white-space: nowrap; }
+.voice-msg { font-size: 13px; color: #475569; }
+.voice-error { color: #b91c1c; font-weight: 700; }
+.voice-summary { margin-top: 8px; }
+.voice-count {
+  width: 100%; min-height: 44px; border-radius: 10px; border: 1.5px solid #f59e0b;
+  background: #fffbeb; color: #78350f; font-size: 14px; font-weight: 800;
+}
+.voice-counts { text-align: center; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.vc-current { color: var(--ink); font-weight: 700; }

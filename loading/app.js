@@ -135,17 +135,21 @@
       const cId = requested;
       const prefix = cId + "|";
       const aprefix = "ALLOC|" + cId + "|";
+      const vprefix = "VOICE|" + cId + "|";
+      const beforeVoice = JSON.stringify(containerVoices(cId));
       const keepLocal = (k) => {
+        if (k.startsWith("VOICE|")) return voiceProtected(k, pollStart);
         const st = allocLocal.get(k);
         return !!st && (allocProtected(k) || pollStart <= (st.confirmedAt || 0));
       };
       for (const k of Object.keys(ticks)) {
-        if (k.startsWith(prefix) || (k.startsWith(aprefix) && !keepLocal(k))) delete ticks[k];
+        if (k.startsWith(prefix) || ((k.startsWith(aprefix) || k.startsWith(vprefix)) && !keepLocal(k))) delete ticks[k];
       }
       for (const [k, v] of Object.entries(data.ticks || {})) {
         if (keepLocal(k)) continue;
         ticks[k] = v;
       }
+      voiceOtherCounts.set(cId, containerVoices(cId).length);
       for (const [k, st] of allocLocal) {
         if (st.cId === cId && st.status === "saved" && !keepLocal(k)) allocLocal.delete(k);
       }
@@ -153,9 +157,10 @@
       lastSyncStr = slNow().slice(-5);
       setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
       if (view === "products" || !editingProduct()) {
-        if (view !== "products" || before !== productState()) render();
+        if (view !== "products" || before !== productState() || (prodFilter === "voice" && beforeVoice !== JSON.stringify(containerVoices(cId)))) render();
         else updateAllocStatuses();
       }
+      if (view === "products") updateVoiceViews();
     } catch (err) {
       setSyncBadge("err", "Sync error (retry)");
     } finally {
@@ -257,6 +262,601 @@
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
     })[m]);
   }
+
+  // ---------- Voice notes ----------
+  // Small metadata rows travel with normal polling. Audio chunks use a separate
+  // Container value and are downloaded only when someone plays the note.
+  const VOICE_MAX_SECS = 25;
+  const VOICE_CHUNK = 30000;
+  const voiceLocal = new Map(); // metadata key -> protected local change
+  const voiceDrafts = new Map(); // metadata key -> unsaved recording or deletion
+  const voiceAudio = new Map(); // metadata key -> object URL
+  const voiceOtherCounts = new Map();
+  let voiceRec = null;
+  let voiceMessage = new Map(); // container|sku -> message
+  let voiceDeleteAsk = "";
+  let voicePlayer = null;
+  let voicePlaying = "";
+  let voiceLoading = "";
+  let voiceCountBusy = false;
+  let voiceRev = 0;
+  const playUnlock = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAAAA=";
+
+  function voiceChunkKey(cId, sku, id, n) { return `VOICE|${cId}|${sku}|${id}|${n}`; }
+  function voiceStore(id) { return `VOICEDATA|${id}`; }
+
+  function parseVoice(k, v) {
+    if (!k.startsWith("VOICE|") || !v) return null;
+    try {
+      const raw = String(v.who || "");
+      if (!raw.startsWith("VN1:")) return null;
+      const m = JSON.parse(raw.slice(4));
+      return { ...m, key: k, ms: Number(v.ms) || m.ms || 0, at: tickTime({ ms: Number(v.ms) || m.ms }) };
+    } catch { return null; }
+  }
+
+  function containerVoices(cId) {
+    const out = [];
+    for (const k of Object.keys(ticks)) {
+      if (!k.startsWith(`VOICE|${cId}|`)) continue;
+      const v = parseVoice(k, ticks[k]);
+      if (v) out.push(v);
+    }
+    return out.sort((a, b) => a.ms - b.ms);
+  }
+
+  function productVoices(cId, sku) {
+    return containerVoices(cId).filter((v) => v.sku === sku);
+  }
+
+  function voiceProtected(k, pollStart = 0) {
+    const s = voiceLocal.get(k);
+    return !!s && (s.busy || Date.now() - s.time < 30000 || pollStart <= (s.confirmedAt || 0));
+  }
+
+  function applyVoiceLocal(k) {
+    const s = voiceLocal.get(k);
+    if (!s) return;
+    if (s.entry) ticks[k] = s.entry; else delete ticks[k];
+  }
+
+  function voiceCount(cId) {
+    if (cId === cid) return containerVoices(cId).length;
+    const local = containerVoices(cId).length;
+    return voiceOtherCounts.has(cId) ? voiceOtherCounts.get(cId) : local;
+  }
+
+  function voiceSummaryHtml(c) {
+    const n = containerVoices(c.id).length;
+    const others = DATA.containers.map((x) => {
+      if (x.id !== c.id && !voiceOtherCounts.has(x.id)) return "";
+      const label = String(x.label || x.id).replace(/^Container\s+/i, "").replace(/\s+2026$/, "");
+      return `<span class="${x.id === c.id ? "vc-current" : ""}">${esc(label)}: ${voiceCount(x.id)}</span>`;
+    }).filter(Boolean).join(" · ");
+    return `<button type="button" id="voiceCountBtn" class="voice-count">🎤 ${n} voice note${n === 1 ? "" : "s"} in this container</button>
+      <div class="voice-counts">${others}</div>`;
+  }
+
+  function bindVoiceCount() {
+    const b = $("voiceCountBtn");
+    if (b) b.addEventListener("click", () => {
+      prodFilter = prodFilter === "voice" ? "all" : "voice";
+      render();
+    });
+  }
+
+  function voiceCardHtml(cId, sku) {
+    const notes = productVoices(cId, sku);
+    const drafts = [...voiceDrafts.values()].filter((d) => d.cId === cId && d.sku === sku);
+    const shownKeys = new Set();
+    let html = "";
+    for (const d of drafts) {
+      if (d.kind === "delete") continue;
+      shownKeys.add(d.key);
+      html += voiceItemHtml(d.note, d);
+    }
+    for (const v of notes) {
+      if (!shownKeys.has(v.key)) html += voiceItemHtml(v, drafts.find((d) => d.key === v.key));
+    }
+    const recording = voiceRec && voiceRec.cId === cId && voiceRec.sku === sku;
+    let recBtn;
+    if (recording) {
+      const secs = voiceRec.recorder ? Math.min(VOICE_MAX_SECS, Math.floor((Date.now() - voiceRec.start) / 1000)) : 0;
+      recBtn = voiceRec.recorder
+        ? `<button type="button" class="voice-record recording" data-voice="stop">■ Stop recording <span class="voice-timer">${secs}s / ${VOICE_MAX_SECS}s</span></button>`
+        : `<button type="button" class="voice-record" disabled>Opening microphone…</button>`;
+    } else {
+      recBtn = `<button type="button" class="voice-record" data-voice="record" ${voiceRec ? "disabled" : ""}>🎤 Record voice</button>`;
+    }
+    const msg = voiceMessage.get(`${cId}|${sku}`) || "";
+    return `<div class="voice-box">${html}${recBtn}${msg ? `<div class="voice-msg" role="status">${esc(msg)}</div>` : ""}</div>`;
+  }
+
+  function voiceItemHtml(v, d) {
+    let status = "";
+    if (d && d.status === "saving") status = `<div class="voice-msg">${d.kind === "delete" ? "Deleting…" : "Saving voice…"}</div>`;
+    if (d && d.status === "error") {
+      status = `<div class="voice-msg voice-error">${d.kind === "delete" ? "Not deleted" : "Voice not saved"}</div>
+        <div class="voice-actions">
+          <button type="button" class="voice-btn" data-voice="retry" data-id="${esc(v.key)}">Retry</button>
+          ${d.kind === "add" ? `<button type="button" class="voice-btn voice-del" data-voice="discard" data-id="${esc(v.key)}">Discard</button>` : ""}
+        </div>`;
+    }
+    const playing = voicePlaying === v.key;
+    const loading = voiceLoading === v.key;
+    const deleting = d && d.kind === "delete";
+    return `<div class="voice-item" data-voice-key="${esc(v.key)}">
+      <div class="voice-badge">🎤 Recorded voice</div>
+      <div class="voice-meta"><b>${esc(v.by)}</b> · ${esc(v.at)} · ${Math.max(1, Math.round(v.secs))}s</div>
+      ${deleting ? "" : `<div class="voice-actions">
+        <button type="button" class="voice-btn voice-play" data-voice="play" data-id="${esc(v.key)}">${loading ? "Loading…" : playing ? "■ Stop playing" : "▶ Play"}</button>
+        ${d ? "" : `<button type="button" class="voice-btn voice-del" data-voice="delete" data-id="${esc(v.key)}">${voiceDeleteAsk === v.key ? "Confirm delete" : "Delete"}</button>`}
+      </div>`}
+      ${status}
+    </div>`;
+  }
+
+  function updateVoiceViews() {
+    if (view !== "products" || !DATA) return;
+    for (const card of document.querySelectorAll(".pcard")) {
+      const holder = card.querySelector(".voice-holder");
+      if (!holder) continue;
+      const html = voiceCardHtml(cid, card.dataset.sku);
+      if (holder._voiceHtml !== html) {
+        holder.innerHTML = html;
+        holder._voiceHtml = html;
+      }
+    }
+    const summary = $("summaryBar").querySelector(".voice-summary");
+    const html = voiceSummaryHtml(getContainer());
+    if (summary && summary._voiceHtml !== html) {
+      summary.innerHTML = html;
+      summary._voiceHtml = html;
+      bindVoiceCount();
+    }
+  }
+
+  async function voiceGet(container) {
+    const sep = syncUrl.includes("?") ? "&" : "?";
+    const data = await allocFetch(`${syncUrl}${sep}container=${encodeURIComponent(container)}&_=${Date.now()}`, { cache: "no-store" });
+    return data.ticks || {};
+  }
+
+  async function voicePost(items) {
+    if (!syncUrl) throw new Error("Shared sync not connected");
+    return allocFetch(syncUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ items })
+    });
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] || "");
+      r.onerror = () => reject(r.error || new Error("Could not read recording"));
+      r.readAsDataURL(blob);
+    });
+  }
+
+  async function startVoice(sku) {
+    if (!ensureWho()) return;
+    if (voiceRec) return;
+    const cId = cid;
+    const mk = `${cId}|${sku}`;
+    voiceMessage.delete(mk);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      voiceMessage.set(mk, "Recording needs Chrome or Safari on a secure (HTTPS) page.");
+      updateVoiceViews();
+      return;
+    }
+    stopVoicePlayback();
+    const rec = { cId, sku, by: who, stream: null, recorder: null, chunks: [], start: 0, timer: null, limit: null };
+    voiceRec = rec;
+    updateVoiceViews();
+    try {
+      rec.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+      });
+      const types = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"];
+      const mime = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+      let recorder;
+      try {
+        recorder = new MediaRecorder(rec.stream, mime ? { mimeType: mime, audioBitsPerSecond: 16000 } : { audioBitsPerSecond: 16000 });
+      } catch {
+        recorder = new MediaRecorder(rec.stream);
+      }
+      rec.recorder = recorder;
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+      recorder.onerror = () => { voiceMessage.set(mk, "Recording failed. Try again."); };
+      recorder.onstop = () => finishVoice(rec);
+      rec.start = Date.now();
+      recorder.start(1000);
+      rec.timer = setInterval(updateVoiceViews, 1000);
+      rec.limit = setTimeout(() => stopVoice(rec), VOICE_MAX_SECS * 1000);
+      updateVoiceViews();
+    } catch (err) {
+      releaseVoice(rec);
+      if (voiceRec === rec) voiceRec = null;
+      voiceMessage.set(mk, err && (err.name === "NotAllowedError" || err.name === "SecurityError")
+        ? "Microphone blocked. Allow microphone access in your browser."
+        : "Could not open the microphone.");
+      updateVoiceViews();
+    }
+  }
+
+  function releaseVoice(rec) {
+    clearInterval(rec.timer);
+    clearTimeout(rec.limit);
+    if (rec.stream) rec.stream.getTracks().forEach((t) => t.stop());
+  }
+
+  function stopVoice(rec = voiceRec) {
+    if (!rec || !rec.recorder) return;
+    if (rec.recorder.state !== "inactive") {
+      try { rec.recorder.stop(); } catch {}
+    }
+  }
+
+  async function finishVoice(rec) {
+    releaseVoice(rec);
+    if (voiceRec === rec) voiceRec = null;
+    const secs = Math.min(VOICE_MAX_SECS, (Date.now() - rec.start) / 1000);
+    const mk = `${rec.cId}|${rec.sku}`;
+    try {
+      const type = (rec.recorder.mimeType || (rec.chunks[0] && rec.chunks[0].type) || "audio/webm");
+      const blob = new Blob(rec.chunks, { type });
+      if (!blob.size) throw new Error("Empty recording");
+      const b64 = await blobToBase64(blob);
+      const chunks = [];
+      for (let i = 0; i < b64.length; i += VOICE_CHUNK) chunks.push(b64.slice(i, i + VOICE_CHUNK));
+      if (chunks.length > 20) throw new Error("Recording is too large. Record a shorter note.");
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const key = `VOICE|${rec.cId}|${rec.sku}|${id}`;
+      const ms = Date.now();
+      // Native codecs differ between phones. Keep the recording playable on both
+      // Chrome and Safari when the browser can decode it, by storing compact ADPCM.
+      let storeMime = type.split(";")[0];
+      let finalChunks = chunks;
+      const converted = await universalVoice(blob);
+      if (converted && converted.length <= 20 * VOICE_CHUNK) {
+        storeMime = "audio/x-adpcm-8000";
+        finalChunks = [];
+        for (let i = 0; i < converted.length; i += VOICE_CHUNK) finalChunks.push(converted.slice(i, i + VOICE_CHUNK));
+      }
+      // Prefer the smaller original when converting would make a very large note.
+      if (storeMime === "audio/x-adpcm-8000" && finalChunks.join("").length > b64.length * 4 && b64.length < VOICE_CHUNK) {
+        // Keep universal audio anyway: it is still only a few sheet rows.
+      }
+      const meta = { id, sku: rec.sku, cId: rec.cId, mime: storeMime, secs: Math.round(secs * 10) / 10, n: finalChunks.length, by: rec.by, ms };
+      const entry = { who: "VN1:" + JSON.stringify(meta), at: slNow(), ms };
+      const note = parseVoice(key, entry);
+      const draft = { kind: "add", key, cId: rec.cId, sku: rec.sku, note, entry, chunks: finalChunks, status: "saving" };
+      voiceDrafts.set(key, draft);
+      voiceLocal.set(key, { entry: null, busy: true, time: Date.now() });
+      const playMime = storeMime;
+      const playBlob = playMime === "audio/x-adpcm-8000" ? adpcmToWav(finalChunks.join("")) : blob;
+      voiceAudio.set(key, URL.createObjectURL(playBlob));
+      updateVoiceViews();
+      await saveVoiceDraft(draft);
+    } catch (err) {
+      voiceMessage.set(mk, err && err.message ? err.message : "Could not save the recording.");
+      updateVoiceViews();
+    }
+  }
+
+  function voiceItems(d, active) {
+    const v = d.note;
+    const items = [];
+    for (let i = 0; i < v.n; i++) {
+      items.push({
+        key: voiceChunkKey(d.cId, d.sku, v.id, i),
+        container: voiceStore(v.id), pallet: "VOICE DATA", sku: d.sku, dims: "", carton: i,
+        ticked: active, who: active ? "d:" + d.chunks[i] : ""
+      });
+    }
+    items.push({
+      key: d.key, container: d.cId, pallet: "VOICE", sku: d.sku, dims: "", carton: 0,
+      ticked: active, who: active ? d.entry.who : ""
+    });
+    return items;
+  }
+
+  async function saveVoiceDraft(d) {
+    d.status = "saving";
+    voiceDrafts.set(d.key, d);
+    voiceLocal.set(d.key, { entry: d.kind === "add" && ticks[d.key] ? ticks[d.key] : null, busy: true, time: Date.now() });
+    if (d.kind === "delete") delete ticks[d.key];
+    updateVoiceViews();
+    try {
+      const active = d.kind === "add";
+      const items = voiceItems(d, active);
+      await voicePost(items);
+      if (active) {
+        const meta = await voiceGet(d.cId);
+        const audio = await voiceGet(voiceStore(d.note.id));
+        if (!meta[d.key] || meta[d.key].who !== d.entry.who) throw new Error("Voice note was not confirmed");
+        for (let i = 0; i < d.note.n; i++) {
+          const ch = audio[voiceChunkKey(d.cId, d.sku, d.note.id, i)];
+          if (!ch || ch.who !== "d:" + d.chunks[i]) throw new Error("Voice recording was not fully saved");
+        }
+        ticks[d.key] = meta[d.key];
+        voiceLocal.set(d.key, { entry: meta[d.key], busy: false, time: Date.now(), confirmedAt: Date.now() });
+        voiceMessage.set(`${d.cId}|${d.sku}`, "Voice saved ✓");
+      } else {
+        const meta = await voiceGet(d.cId);
+        if (meta[d.key]) throw new Error("Deletion was not confirmed");
+        delete ticks[d.key];
+        voiceLocal.set(d.key, { entry: null, busy: false, time: Date.now(), confirmedAt: Date.now() });
+        const url = voiceAudio.get(d.key);
+        if (url) URL.revokeObjectURL(url);
+        voiceAudio.delete(d.key);
+        voiceMessage.delete(`${d.cId}|${d.sku}`);
+      }
+      voiceDrafts.delete(d.key);
+      saveLocalTicks();
+    } catch (err) {
+      d.status = "error";
+    }
+    refreshVoiceUi();
+  }
+
+  function refreshVoiceUi() {
+    voiceRev++;
+    if (view === "products") {
+      if (prodFilter === "voice") render();
+      else updateVoiceViews();
+    }
+  }
+
+  function stopVoicePlayback() {
+    if (voicePlayer) {
+      try { voicePlayer.pause(); } catch {}
+    }
+    voicePlaying = "";
+    voiceLoading = "";
+  }
+
+  async function playVoice(key) {
+    if (voicePlaying === key) {
+      stopVoicePlayback();
+      updateVoiceViews();
+      return;
+    }
+    stopVoicePlayback();
+    const draft = voiceDrafts.get(key);
+    const note = (draft && draft.note) || parseVoice(key, ticks[key]);
+    if (!note) return;
+    if (!voicePlayer) voicePlayer = new Audio();
+    const player = voicePlayer;
+    voiceMessage.delete(`${note.cId}|${note.sku}`);
+    try {
+      let url = voiceAudio.get(key);
+      if (!url) {
+        // Unlock playback during the tap for mobile Safari.
+        try {
+          player.src = playUnlock;
+          const pr = player.play();
+          if (pr && pr.catch) pr.catch(() => {});
+        } catch {}
+        voiceLoading = key;
+        updateVoiceViews();
+        const data = await voiceGet(voiceStore(note.id));
+        let b64 = "";
+        for (let i = 0; i < note.n; i++) {
+          const ch = data[voiceChunkKey(note.cId, note.sku, note.id, i)];
+          if (!ch || !String(ch.who).startsWith("d:")) throw new Error("Voice recording is incomplete");
+          b64 += String(ch.who).slice(2);
+        }
+        const blob = note.mime === "audio/x-adpcm-8000"
+          ? adpcmToWav(b64)
+          : new Blob([base64Bytes(b64)], { type: note.mime });
+        url = URL.createObjectURL(blob);
+        voiceAudio.set(key, url);
+        if (voiceLoading !== key) return;
+      }
+      voiceLoading = "";
+      player.onended = () => {
+        if (voicePlaying === key) {
+          voicePlaying = "";
+          updateVoiceViews();
+        }
+      };
+      player.src = url;
+      voicePlaying = key;
+      updateVoiceViews();
+      await player.play();
+    } catch (err) {
+      voiceLoading = "";
+      voicePlaying = "";
+      voiceMessage.set(`${note.cId}|${note.sku}`, err && err.name === "NotAllowedError"
+        ? "Tap Play again to listen."
+        : "Could not play this voice note. Try again.");
+      updateVoiceViews();
+    }
+  }
+
+  async function onVoiceClick(e) {
+    const btn = e.target.closest("button[data-voice]");
+    if (!btn) return;
+    const card = btn.closest(".pcard");
+    if (!card) return;
+    const sku = card.dataset.sku;
+    const act = btn.dataset.voice;
+    const key = btn.dataset.id;
+    if (act !== "delete") voiceDeleteAsk = "";
+    if (act === "record") await startVoice(sku);
+    else if (act === "stop") stopVoice();
+    else if (act === "play") await playVoice(key);
+    else if (act === "retry") {
+      const d = voiceDrafts.get(key);
+      if (d) await saveVoiceDraft(d);
+    } else if (act === "discard") {
+      const d = voiceDrafts.get(key);
+      if (d) {
+        try {
+          await voicePost(voiceItems(d, false));
+          voiceDrafts.delete(key);
+          delete ticks[key];
+          voiceLocal.set(key, { entry: null, busy: false, time: Date.now(), confirmedAt: Date.now() });
+          const url = voiceAudio.get(key);
+          if (url) URL.revokeObjectURL(url);
+          voiceAudio.delete(key);
+        } catch {
+          voiceMessage.set(`${d.cId}|${d.sku}`, "Could not discard the recording. Try again.");
+        }
+        refreshVoiceUi();
+      }
+    } else if (act === "delete") {
+      if (voiceDeleteAsk !== key) {
+        voiceDeleteAsk = key;
+        updateVoiceViews();
+        setTimeout(() => {
+          if (voiceDeleteAsk === key) {
+            voiceDeleteAsk = "";
+            updateVoiceViews();
+          }
+        }, 4000);
+        return;
+      }
+      voiceDeleteAsk = "";
+      const note = parseVoice(key, ticks[key]);
+      if (!note) return;
+      if (voicePlaying === key) stopVoicePlayback();
+      const d = { kind: "delete", key, cId: note.cId, sku: note.sku, note, status: "saving" };
+      await saveVoiceDraft(d);
+    }
+    updateVoiceViews();
+  }
+
+  // ---------- Universal audio: 8 kHz IMA ADPCM, played back as PCM WAV ----------
+  const IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+  const IMA_STEP = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253,
+    279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+    1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
+    4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289,
+    16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+  ];
+
+  function imaDecodeNibble(state, n) {
+    const step = IMA_STEP[state.index];
+    let diff = step >> 3;
+    if (n & 1) diff += step >> 2;
+    if (n & 2) diff += step >> 1;
+    if (n & 4) diff += step;
+    state.pred += (n & 8) ? -diff : diff;
+    state.pred = Math.max(-32768, Math.min(32767, state.pred));
+    state.index = Math.max(0, Math.min(88, state.index + IMA_INDEX[n]));
+    return state.pred;
+  }
+
+  function bytesBase64(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    }
+    return btoa(s);
+  }
+
+  function base64Bytes(b64) {
+    const s = atob(b64);
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+
+  async function universalVoice(blob) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    let ctx = null;
+    try {
+      const buf = await blob.arrayBuffer();
+      ctx = new AC();
+      const decoded = await new Promise((resolve, reject) => {
+        const p = ctx.decodeAudioData(buf, resolve, reject);
+        if (p && p.catch) p.catch(reject);
+      });
+      const src = decoded.getChannelData(0);
+      const ratio = decoded.sampleRate / 8000;
+      const len = Math.min(Math.floor(src.length / ratio), 8000 * VOICE_MAX_SECS);
+      if (!len) return null;
+      const state = { pred: 0, index: 0 };
+      const out = new Uint8Array(Math.ceil(len / 2));
+      for (let i = 0; i < len; i++) {
+        const a = Math.floor(i * ratio), b = Math.min(src.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        for (let j = a; j < b; j++) sum += src[j];
+        const sample = Math.max(-1, Math.min(1, b > a ? sum / (b - a) : src[a] || 0)) * 32767;
+        let diff = sample - state.pred;
+        let n = 0;
+        if (diff < 0) { n = 8; diff = -diff; }
+        let step = IMA_STEP[state.index];
+        if (diff >= step) { n |= 4; diff -= step; step >>= 1; }
+        else step >>= 1;
+        if (diff >= step) { n |= 2; diff -= step; }
+        step >>= 1;
+        if (diff >= step) n |= 1;
+        imaDecodeNibble(state, n);
+        out[i >> 1] |= (i & 1) ? (n << 4) : n;
+      }
+      return bytesBase64(out);
+    } catch {
+      return null;
+    } finally {
+      if (ctx) { try { await ctx.close(); } catch {} }
+    }
+  }
+
+  function adpcmToWav(b64) {
+    const data = base64Bytes(b64);
+    const len = data.length * 2;
+    const buf = new ArrayBuffer(44 + len * 2);
+    const v = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); str(8, "WAVE");
+    str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 16000, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, "data"); v.setUint32(40, len * 2, true);
+    const state = { pred: 0, index: 0 };
+    for (let i = 0; i < len; i++) {
+      const n = (i & 1) ? (data[i >> 1] >> 4) : (data[i >> 1] & 15);
+      v.setInt16(44 + i * 2, imaDecodeNibble(state, n), true);
+    }
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  // Get voice counts for the other containers without downloading audio.
+  async function refreshOtherVoiceCounts() {
+    if (!syncUrl || !DATA || voiceCountBusy || document.hidden) return;
+    voiceCountBusy = true;
+    try {
+      for (const c of DATA.containers) {
+        if (c.id === cid) continue;
+        const started = Date.now();
+        const data = await voiceGet(c.id);
+        const prefix = `VOICE|${c.id}|`;
+        for (const k of Object.keys(ticks)) {
+          if (k.startsWith(prefix) && !voiceProtected(k, started)) delete ticks[k];
+        }
+        for (const [k, v] of Object.entries(data)) {
+          if (k.startsWith(prefix) && !voiceProtected(k, started)) ticks[k] = v;
+        }
+        voiceOtherCounts.set(c.id, containerVoices(c.id).length);
+        updateVoiceViews();
+      }
+    } catch {} finally {
+      voiceCountBusy = false;
+    }
+  }
+
+  function voiceBusy() {
+    return !!voiceRec || [...voiceDrafts.values()].length > 0;
+  }
+
 
   // ---------- Products view: per-product allocation (Unit 3 -> F2F3 shelf -> F2F3 pallet) ----------
   // Saved in the same Ticks sheet through the existing script, as one row per product:
@@ -403,6 +1003,7 @@
           <div class="pspecs"><b>${p.tot}</b> boxes · ${sizeText(p)}</div>
         </div>
       </div>
+      <div class="voice-holder">${voiceCardHtml(c.id, p.s)}</div>
       <div class="chips">${chips.join("")}</div>
       <div class="prow prow-u3">
         <div class="prow-head"><span class="chip chip-u3">1 · Unit 3 van</span>${p.u3p.length ? `<span class="ploc">${esc(p.u3p.join(", "))}</span>` : ""}</div>
@@ -428,6 +1029,11 @@
       const holding = allocProtected(allocKey(c.id, p.s));
       if (!holding && prodFilter === "u3" && a.u <= 0) return false;
       if (!holding && prodFilter === "bal" && a.bal <= 0) return false;
+      if (prodFilter === "voice") {
+        const hasDraft = [...voiceDrafts.values()].some((d) => d.cId === c.id && d.sku === p.s);
+        const recHere = voiceRec && voiceRec.cId === c.id && voiceRec.sku === p.s;
+        if (!productVoices(c.id, p.s).length && !hasDraft && !recHere) return false;
+      }
       if (!q) return true;
       return p.s.toLowerCase().includes(q) || p.n.toLowerCase().includes(q) ||
         p.loc.some((l) => l.toLowerCase().includes(q)) || (p.bulk || "").toLowerCase().includes(q) ||
@@ -478,6 +1084,7 @@
       index++;
     }
     updateAllocStatuses();
+    updateVoiceViews();
   }
 
   // Update a card without removing the input the user is typing in.
@@ -526,7 +1133,9 @@
         <div class="tot tot-sh"><span>Refill</span><b>${sh}</b></div>
         <div class="tot tot-pl"><span>Pallet</span><b>${pl}</b></div>
       </div>
-      <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes</div>`;
+      <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes</div>
+      <div class="voice-summary">${voiceSummaryHtml(c)}</div>`;
+    bindVoiceCount();
   }
 
   const LS_ALLOC_PENDING = "ukload_alloc_pending_v2";
@@ -658,8 +1267,11 @@
         })) })
       });
       const sep = syncUrl.includes("?") ? "&" : "?";
-      const check = await allocFetch(`${syncUrl}${sep}_=${Date.now()}`, { cache: "no-store" });
-      const remote = check.ticks || {};
+      const remote = {};
+      for (const container of new Set(batch.map((b) => b.s.cId))) {
+        const check = await allocFetch(`${syncUrl}${sep}container=${encodeURIComponent(container)}&_=${Date.now()}`, { cache: "no-store" });
+        Object.assign(remote, check.ticks || {});
+      }
       let failed = false;
       for (const b of batch) {
         const s = allocLocal.get(b.k);
@@ -1138,6 +1750,8 @@
       setSyncBadge("warn", "Local only");
     }
 
+    setTimeout(refreshOtherVoiceCounts, 1500);
+    setInterval(refreshOtherVoiceCounts, 60000);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(pollRemote, CFG.POLL_MS || 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) pollRemote(); });
@@ -1149,7 +1763,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1146", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1149", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -1162,7 +1776,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1146";
+  const PAGE_VERSION = "20261230-1149";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
@@ -1172,7 +1786,7 @@
       if (!res.ok) return;
       const info = await res.json();
       const unsaved = [...allocLocal.values()].some((s) => s.status !== "saved");
-      if (info.version && info.version !== PAGE_VERSION && !unsaved && !editingProduct()) {
+      if (info.version && info.version !== PAGE_VERSION && !unsaved && !editingProduct() && !voiceBusy()) {
         const guard = "ukload_reload_" + info.version;
         try {
           if (sessionStorage.getItem(guard)) return;
@@ -1190,6 +1804,7 @@
   $("retryLoadBtn").addEventListener("click", () => location.reload());
 
   $("containerSel").addEventListener("change", (e) => {
+    voiceOtherCounts.set(cid, containerVoices(cid).length);
     cid = e.target.value;
     palFilter = "ALL";
     query = "";
@@ -1213,6 +1828,13 @@
     render();
   });
   $("content").addEventListener("click", onProductAction);
+  $("content").addEventListener("click", onVoiceClick);
+  window.addEventListener("beforeunload", (e) => {
+    if (voiceBusy() || [...allocLocal.values()].some((s) => s.status !== "saved")) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
   $("content").addEventListener("input", onProductInput);
   $("content").addEventListener("change", onProductInput);
   $("content").addEventListener("keydown", (e) => {
