@@ -15,7 +15,7 @@
 
   let DATA = null; // { containers, imgs }
   let cid = "";
-  let view = "u3"; // u3 | f2 | final
+  let view = "products"; // products | u3 | f2 | final
   let f2Type = "all"; // all | refill | euro | uk
   let palFilter = "ALL";
   let query = "";
@@ -130,16 +130,18 @@
       if (!data || !data.ok) throw new Error(data && data.error || "Bad response");
       // Replace ticks for current container with authoritative remote state
       const prefix = cid + "|";
+      const aprefix = "ALLOC|" + cid + "|";
       for (const k of Object.keys(ticks)) {
-        if (k.startsWith(prefix)) delete ticks[k];
+        if (k.startsWith(prefix) || (k.startsWith(aprefix) && !allocPending.has(k))) delete ticks[k];
       }
       for (const [k, v] of Object.entries(data.ticks || {})) {
+        if (allocPending.has(k)) continue;
         ticks[k] = v;
       }
       saveLocalTicks();
       lastSyncStr = slNow().slice(-5);
       setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
-      render();
+      if (!editingProduct()) render();
     } catch (err) {
       setSyncBadge("err", "Sync error (retry)");
     } finally {
@@ -242,6 +244,284 @@
     })[m]);
   }
 
+  // ---------- Products view: per-product allocation (Unit 3 -> F2F3 shelf -> F2F3 pallet) ----------
+  // Saved in the same Ticks sheet through the existing script, as one row per product:
+  //   Key "ALLOC|<container>|<sku>", Ticked TRUE, Who "A1~<unit3 boxes>~<shelf target>~<name>".
+  // Resetting to the plan writes Ticked FALSE, so the row stops being returned.
+  let prodFilter = "all"; // all | u3 | bal
+  const allocPending = new Map(); // key -> local entry not yet confirmed by the server
+  const allocTimers = new Map();
+
+  function allocKey(cId, sku) { return `ALLOC|${cId}|${sku}`; }
+  function isAllocKey(k) { return k.startsWith("ALLOC|"); }
+
+  function parseAlloc(v) {
+    if (!v) return null;
+    const parts = String(v.who || "").split("~");
+    if (parts[0] !== "A1" || parts.length < 4) return null;
+    const u = parseInt(parts[1], 10), s = parseInt(parts[2], 10);
+    if (isNaN(u) || isNaN(s)) return null;
+    return { u, s, by: parts.slice(3).join("~"), at: tickTime(v), ms: Number(v.ms) || 0 };
+  }
+
+  function clampInt(n, lo, hi) {
+    n = Math.round(Number(n));
+    if (isNaN(n)) n = lo;
+    return Math.max(lo, Math.min(hi, n));
+  }
+
+  function productAlloc(cId, p) {
+    const saved = parseAlloc(ticks[allocKey(cId, p.s)]);
+    const u = clampInt(saved ? saved.u : p.u3, 0, p.tot);
+    const target = Math.max(0, saved ? saved.s : p.sh);
+    const bal = p.tot - u;
+    const shelf = Math.min(target, bal);
+    return { u, target, bal, shelf, pal: bal - shelf, saved, full: u >= p.tot };
+  }
+
+  // Split pallet boxes over the plan's pallets: plan order and plan counts first,
+  // anything extra goes on the last planned pallet.
+  function palletSplit(p, n) {
+    const out = [];
+    if (n <= 0) return out;
+    let left = n;
+    for (const [id, kind, cnt] of p.pals) {
+      if (left <= 0) break;
+      const take = Math.min(cnt, left);
+      out.push({ id, kind, n: take });
+      left -= take;
+    }
+    if (left > 0) {
+      if (out.length) out[out.length - 1].n += left;
+      else out.push({ id: "", kind: "", n: left });
+    }
+    return out;
+  }
+
+  const PAL_KIND = { uk: "UK pallet", euro: "Euro refill" };
+
+  function palletLocText(p) {
+    if (p.bulk) return `Bulk loc: <b>${esc(p.bulk)}</b>`;
+    if (p.loc.length) return `F2F3 loc: <b>${esc(p.loc.join(" / "))}</b>`;
+    return `<b>No F2F3 location</b>`;
+  }
+
+  function sizeText(p) {
+    return p.sizes.map((z) => {
+      const kg = z.kg && z.kg.length ? z.kg.map((w) => `${w} kg`).join(" / ") : "— kg";
+      const multi = p.sizes.length > 1 ? ` (${z.c} box)` : "";
+      return `${esc(z.d.replace(/x/g, "×"))} cm · ${esc(kg)}${multi}`;
+    }).join("<br>");
+  }
+
+  function stepper(kind, val, label) {
+    return `<div class="stepper" role="group" aria-label="${label}">
+      <button type="button" class="step-btn" data-act="${kind}-" aria-label="${label} minus">−</button>
+      <input type="number" inputmode="numeric" pattern="[0-9]*" class="step-in" data-in="${kind}" value="${val}" min="0" aria-label="${label}">
+      <button type="button" class="step-btn" data-act="${kind}+" aria-label="${label} plus">+</button>
+    </div>`;
+  }
+
+  function productCard(c, p) {
+    const a = productAlloc(c.id, p);
+    const img = DATA.imgs[p.s] || "";
+    const card = document.createElement("article");
+    card.className = "pcard" + (a.full ? " full" : "");
+    card.dataset.sku = p.s;
+
+    const chips = [`<span class="chip chip-u3">Unit 3 · ${a.u}</span>`];
+    if (!a.full) {
+      if (a.shelf > 0) chips.push(`<span class="chip chip-sh">Shelf · ${a.shelf}</span>`);
+      if (a.pal > 0) chips.push(`<span class="chip chip-pl">Pallet · ${a.pal}</span>`);
+    }
+
+    let flow = "";
+    if (a.full) {
+      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>`;
+    } else {
+      const shelfLoc = p.loc.length ? `<b>${esc(p.loc.join(" / "))}</b>` : `<b>No shelf location</b>`;
+      const split = palletSplit(p, a.pal);
+      let palHtml;
+      if (a.pal <= 0) {
+        palHtml = `<div class="prow-none">Nothing left for pallet</div>`;
+      } else {
+        palHtml = split.map((x) => x.id
+          ? `<div class="pal-line"><b>${esc(x.id)}</b> <span class="pill-type pill-${x.kind}">${PAL_KIND[x.kind] || esc(x.kind)}</span> · <b>${x.n}</b> box${x.n === 1 ? "" : "es"}<br><span class="ploc">${palletLocText(p)}</span></div>`
+          : `<div class="pal-line"><b>${x.n}</b> box${x.n === 1 ? "" : "es"} · no pallet in plan<br><span class="ploc">${palletLocText(p)}</span></div>`
+        ).join("");
+      }
+      flow = `
+        <div class="prow prow-sh">
+          <div class="prow-head"><span class="chip chip-sh">2 · F2F3 shelf</span><span class="ploc">Shelf: ${shelfLoc}</span></div>
+          ${stepper("sh", a.shelf, "Boxes to shelf")}
+        </div>
+        <div class="prow prow-pl">
+          <div class="prow-head"><span class="chip chip-pl">3 · F2F3 pallet · ${a.pal}</span></div>
+          ${palHtml}
+        </div>`;
+    }
+
+    const by = a.saved
+      ? `<div class="set-by">Set by <b>${esc(a.saved.by)}</b> · ${esc(a.saved.at)}</div>`
+      : `<div class="set-by plan">Plan default</div>`;
+    const changed = a.saved && (a.u !== p.u3 || a.target !== p.sh);
+
+    card.innerHTML = `
+      <div class="pcard-top">
+        ${img ? `<img class="pthumb" src="${img}" alt="${esc(p.s)}" loading="lazy">` : `<div class="pthumb"></div>`}
+        <div class="pinfo">
+          <div class="sku">${esc(p.s)}</div>
+          <div class="desc">${esc(p.n)}</div>
+          <div class="pspecs"><b>${p.tot}</b> boxes · ${sizeText(p)}</div>
+        </div>
+      </div>
+      <div class="chips">${chips.join("")}</div>
+      <div class="prow prow-u3">
+        <div class="prow-head"><span class="chip chip-u3">1 · Unit 3 van</span>${p.u3p.length ? `<span class="ploc">${esc(p.u3p.join(", "))}</span>` : ""}</div>
+        <div class="stepper-row">
+          ${stepper("u3", a.u, "Boxes to Unit 3")}
+          <button type="button" class="all-btn" data-act="all">All</button>
+        </div>
+      </div>
+      ${flow}
+      <div class="pcard-foot">${by}${changed ? `<button type="button" class="reset-btn" data-act="reset">Reset to plan</button>` : ""}</div>`;
+
+    const imgEl = card.querySelector("img.pthumb");
+    if (imgEl) imgEl.addEventListener("click", () => { $("zoomImg").src = img; $("zoomModal").classList.remove("hidden"); });
+    return card;
+  }
+
+  function renderProducts(c, root) {
+    const prods = c.products || [];
+    const q = query.trim().toLowerCase();
+    const list = prods.filter((p) => {
+      const a = productAlloc(c.id, p);
+      if (prodFilter === "u3" && a.u <= 0) return false;
+      if (prodFilter === "bal" && a.bal <= 0) return false;
+      if (!q) return true;
+      return p.s.toLowerCase().includes(q) || p.n.toLowerCase().includes(q) ||
+        p.loc.some((l) => l.toLowerCase().includes(q)) || (p.bulk || "").toLowerCase().includes(q) ||
+        p.pals.some((x) => x[0].toLowerCase().includes(q)) || p.u3p.some((x) => x.toLowerCase().includes(q));
+    });
+    if (!list.length) {
+      root.innerHTML = `<div class="stat-card">No matching products.</div>`;
+      return;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "plist";
+    for (const p of list) wrap.appendChild(productCard(c, p));
+    root.appendChild(wrap);
+  }
+
+  function renderProductSummary(c) {
+    let u = 0, sh = 0, pl = 0, tot = 0, full = 0;
+    for (const p of c.products || []) {
+      const a = productAlloc(c.id, p);
+      tot += p.tot; u += a.u; sh += a.shelf; pl += a.pal;
+      if (a.full) full++;
+    }
+    $("summaryBar").innerHTML = `
+      <div class="tot-strip">
+        <div class="tot tot-all"><span>Total</span><b>${tot}</b></div>
+        <div class="tot tot-u3"><span>Unit 3</span><b>${u}</b></div>
+        <div class="tot tot-sh"><span>Shelf</span><b>${sh}</b></div>
+        <div class="tot tot-pl"><span>Pallet</span><b>${pl}</b></div>
+      </div>
+      <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes</div>`;
+  }
+
+  function setAlloc(p, u, target, reset) {
+    if (!ensureWho()) { render(); return; }
+    const k = allocKey(cid, p.s);
+    u = clampInt(u, 0, p.tot);
+    target = clampInt(target, 0, p.tot);
+    const entry = reset
+      ? { who: "", at: "", ms: 0, off: true }
+      : { who: `A1~${u}~${target}~${who}`, at: slNow(), ms: Date.now() };
+    if (reset) delete ticks[k]; else ticks[k] = entry;
+    allocPending.set(k, entry);
+    saveLocalTicks();
+    render();
+    clearTimeout(allocTimers.get(k));
+    allocTimers.set(k, setTimeout(() => saveAlloc(k, p), 500));
+  }
+
+  async function saveAlloc(k, p) {
+    allocTimers.delete(k);
+    const entry = allocPending.get(k);
+    if (!entry) return;
+    if (!syncUrl) { allocPending.delete(k); return; }
+    const parsed = parseAlloc(entry);
+    try {
+      setSyncBadge("live", "Saving...");
+      const res = await fetch(syncUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ items: [{
+          key: k, container: cid, pallet: "PRODUCT", sku: p.s, dims: "", carton: 0,
+          ticked: !entry.off, who: entry.off ? who : entry.who
+        }] })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if (!data || !data.ok) throw new Error("Save failed");
+      if (allocPending.get(k) === entry) allocPending.delete(k);
+      lastSyncStr = slNow().slice(-5);
+      setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
+    } catch (err) {
+      setSyncBadge("err", "Save failed (retry)");
+      allocTimers.set(k, setTimeout(() => saveAlloc(k, p), 5000));
+    }
+    void parsed;
+  }
+
+  function onProductAction(e) {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const card = btn.closest(".pcard");
+    const c = getContainer();
+    const p = (c.products || []).find((x) => x.s === card.dataset.sku);
+    if (!p) return;
+    const a = productAlloc(c.id, p);
+    const act = btn.dataset.act;
+    if (act === "u3+") setAlloc(p, a.u + 1, a.target);
+    else if (act === "u3-") setAlloc(p, a.u - 1, a.target);
+    else if (act === "all") setAlloc(p, p.tot, a.target);
+    else if (act === "sh+") setAlloc(p, a.u, a.shelf + 1);
+    else if (act === "sh-") setAlloc(p, a.u, a.shelf - 1);
+    else if (act === "reset") setAlloc(p, p.u3, p.sh, true);
+  }
+
+  function onProductInput(e) {
+    const inp = e.target.closest("input[data-in]");
+    if (!inp) return;
+    const card = inp.closest(".pcard");
+    const c = getContainer();
+    const p = (c.products || []).find((x) => x.s === card.dataset.sku);
+    if (!p) return;
+    const a = productAlloc(c.id, p);
+    if (inp.dataset.in === "u3") setAlloc(p, inp.value, a.target);
+    else setAlloc(p, a.u, inp.value);
+  }
+
+  function editingProduct() {
+    const el = document.activeElement;
+    return view === "products" && el && el.classList && el.classList.contains("step-in");
+  }
+
+  function placeControls() {
+    const controls = document.querySelector(".controls");
+    const bar = $("summaryBar");
+    if (view === "products") {
+      if (controls.nextElementSibling !== bar) bar.parentNode.insertBefore(controls, bar);
+      controls.classList.add("stuck");
+    } else {
+      if (bar.nextElementSibling !== controls) bar.parentNode.insertBefore(controls, bar.nextElementSibling);
+      controls.classList.remove("stuck");
+    }
+    controls.style.top = $("topbar").offsetHeight + "px";
+  }
+
   function renderSummary(c) {
     const u3 = c.pallets.filter((p) => p.kind === "u3");
     const f2 = c.pallets.filter((p) => p.kind !== "u3");
@@ -279,6 +559,12 @@
 
   function renderControls(c) {
     $("f2Seg").classList.toggle("hidden", view !== "f2");
+    $("prodSeg").classList.toggle("hidden", view !== "products");
+    $("palletSel").classList.toggle("hidden", view === "products");
+    $("searchInput").placeholder = view === "products" ? "Search SKU, product, location, pallet..." : "Search SKU, product, location, pallet, supplier...";
+    for (const btn of $("prodSeg").querySelectorAll("button")) {
+      btn.classList.toggle("active", btn.dataset.p === prodFilter);
+    }
     $("filterRow").classList.toggle("hidden", view === "final");
 
     for (const btn of $("viewSeg").querySelectorAll("button")) {
@@ -307,14 +593,20 @@
     if (!DATA) return;
     const c = getContainer();
     $("whoBtn").textContent = who ? `${who} · Switch name` : "Choose your name";
-    renderSummary(c);
+    if (view === "products") renderProductSummary(c);
+    else renderSummary(c);
     renderControls(c);
+    placeControls();
 
     const root = $("content");
     root.innerHTML = "";
 
     if (view === "final") {
       renderFinal(c, root);
+      return;
+    }
+    if (view === "products") {
+      renderProducts(c, root);
       return;
     }
 
@@ -596,7 +888,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1004", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1011", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -609,7 +901,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1004";
+  const PAGE_VERSION = "20261230-1011";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
@@ -651,6 +943,16 @@
     palFilter = "ALL";
     render();
   });
+
+  $("prodSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    prodFilter = b.dataset.p;
+    render();
+  });
+  $("content").addEventListener("click", onProductAction);
+  $("content").addEventListener("change", onProductInput);
+  window.addEventListener("resize", placeControls);
 
   $("f2Seg").addEventListener("click", (e) => {
     const b = e.target.closest("button");

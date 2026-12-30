@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>UK Containers — Unit 3 &amp; F2F3 Pallet Loading</title>
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=20261230-1004-0953">
+  <link rel="stylesheet" href="./styles.css?v=20261230-1011-0953">
 </head>
 <body>
   <div id="loadScreen" class="overlay hidden">
@@ -63,7 +63,7 @@
 
   <!-- Main App -->
   <div id="app" class="hidden">
-    <header class="topbar">
+    <header class="topbar" id="topbar">
       <div class="topbar-inner">
         <div class="brand">
           <span>UK Pallet Loading</span>
@@ -93,7 +93,8 @@
       <section class="controls">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap">
           <div id="viewSeg" class="seg">
-            <button data-v="u3" class="active" type="button">Unit 3 van</button>
+            <button data-v="products" class="active" type="button">Products</button>
+            <button data-v="u3" type="button">Unit 3 van</button>
             <button data-v="f2" type="button">F2F3 pallets</button>
             <button data-v="final" type="button">Final list</button>
           </div>
@@ -103,6 +104,11 @@
             <button data-t="euro" type="button">Euro refill</button>
             <button data-t="uk" type="button">UK pallet</button>
           </div>
+        </div>
+        <div id="prodSeg" class="seg prod-seg hidden">
+          <button data-p="all" class="active" type="button">All</button>
+          <button data-p="u3" type="button">Has Unit 3</button>
+          <button data-p="bal" type="button">Has balance</button>
         </div>
         <div id="filterRow" class="filter-row">
           <input id="searchInput" type="search" placeholder="Search SKU, product, location, pallet, supplier...">
@@ -114,8 +120,8 @@
     </main>
   </div>
 
-  <script src="./config.js?v=20261230-1004-0953"></script>
-  <script src="./app.js?v=20261230-1004-0953"></script>
-  <span id="pageVersion" style="display:block;text-align:center;padding:12px;font-size:11px;color:#64748b">Version 20261230-1004</span>
+  <script src="./config.js?v=20261230-1011-0953"></script>
+  <script src="./app.js?v=20261230-1011-0953"></script>
+  <span id="pageVersion" style="display:block;text-align:center;padding:12px;font-size:11px;color:#64748b">Version 20261230-1011</span>
 </body>
 </html>
