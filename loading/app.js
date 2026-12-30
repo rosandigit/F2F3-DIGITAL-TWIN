@@ -68,6 +68,18 @@
     }
   }
 
+  // Sheets may convert the time text into a date; the numeric timestamp is exact.
+  function tickTime(info) {
+    const ms = Number(info.ms);
+    if (!ms) return info.at || "";
+    const d = new Date(ms);
+    if (isNaN(d.getTime())) return info.at || "";
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Colombo", day: "2-digit", month: "short",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    }).format(d);
+  }
+
   function cartonKey(cId, pId, ln, num) {
     return `${cId}|${pId}|${ln.s}|${ln.d}|${num}`;
   }
@@ -404,8 +416,8 @@
           btn.className = "cbtn" + (info ? " on" : "");
           btn.textContent = info ? `✓ ${n}` : String(n);
           if (info) {
-            btn.title = `${info.who} · ${info.at}`;
-            logParts.push(`#${n} ${info.who} (${info.at})`);
+            btn.title = `${info.who} · ${tickTime(info)}`;
+            logParts.push(`#${n} ${info.who} (${tickTime(info)})`);
           }
           btn.addEventListener("click", () => toggleCarton(pal, ln, n));
           bgrid.appendChild(btn);
@@ -584,7 +596,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1002", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1004", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -597,7 +609,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1002";
+  const PAGE_VERSION = "20261230-1004";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
