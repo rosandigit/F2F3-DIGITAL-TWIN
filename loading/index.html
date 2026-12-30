@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>UK Containers — Unit 3 &amp; F2F3 Pallet Loading</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Password Gate -->
+  <div id="lockScreen" class="overlay">
+    <div class="modal">
+      <h2>UK Containers Pallet Loading</h2>
+      <p>Enter the warehouse password to unlock container pallet plans and product photos.</p>
+      <input id="pwdInput" class="field" type="password" placeholder="Warehouse password" autocomplete="current-password">
+      <label class="row" style="margin:10px 0 14px;font-size:13px;color:var(--muted)">
+        <input id="rememberPwd" type="checkbox" checked> Remember on this phone
+      </label>
+      <button id="unlockBtn" class="btn primary" style="width:100%">Unlock</button>
+      <div id="lockErr" class="err hidden"></div>
+    </div>
+  </div>
+
+  <!-- Name Picker Modal -->
+  <div id="nameModal" class="overlay hidden">
+    <div class="modal">
+      <h2>Who is ticking?</h2>
+      <p>Pick your name so everyone sees who loaded each carton and when.</p>
+      <div id="namePills" class="name-grid"></div>
+      <div class="row" style="margin-bottom:10px">
+        <input id="customName" class="field" type="text" placeholder="Or type a new name...">
+        <button id="addNameBtn" class="btn primary">Add</button>
+      </div>
+      <button id="closeNameBtn" class="btn" style="width:100%">Done</button>
+    </div>
+  </div>
+
+  <!-- Shared Sync Setup Modal -->
+  <div id="syncModal" class="overlay hidden">
+    <div class="modal">
+      <h2>Shared Team Sync (Google Sheet)</h2>
+      <p>Paste the deployed Google Apps Script Web App URL (ends in <code>/exec</code>) from the <b>Setup</b> tab of the Google Sheet so ticks sync live across all phones.</p>
+      <input id="syncUrlInput" class="field" type="url" placeholder="https://script.google.com/macros/s/.../exec">
+      <div class="row" style="margin-top:12px">
+        <button id="saveSyncBtn" class="btn primary" style="flex:1">Save &amp; Sync</button>
+        <button id="closeSyncBtn" class="btn">Close</button>
+      </div>
+      <p style="margin-top:12px;font-size:12px">
+        <a id="sheetLinkModal" href="#" target="_blank" rel="noopener">Open Google Sheet (Ticks &amp; Setup tab)</a>
+      </p>
+      <div id="syncModalErr" class="err hidden"></div>
+    </div>
+  </div>
+
+  <!-- Image Zoom Lightbox -->
+  <div id="zoomModal" class="overlay hidden">
+    <img id="zoomImg" class="zoom-img" alt="Product">
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span>UK Pallet Loading</span>
+          <select id="containerSel" class="sel" aria-label="Select container"></select>
+        </div>
+        <div class="row" style="flex-wrap:wrap">
+          <button id="whoBtn" class="badge" type="button">Name: —</button>
+          <button id="syncBadge" class="badge warn" type="button">Local only</button>
+          <button id="refreshBtn" class="btn small" type="button">Refresh</button>
+          <button id="lockBtn" class="btn small" type="button" title="Lock page">Lock</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <div id="syncBanner" class="stat-card hidden" style="margin-bottom:10px;border-color:#fcd34d;background:#fffbeb">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <div style="font-size:13px">
+            <b>Shared sync not connected yet:</b> ticks are saved on this phone only.
+            <a id="sheetLinkBanner" href="#" target="_blank" rel="noopener" style="font-weight:700;color:#0369a1">Open Sheet Setup tab</a>
+          </div>
+          <button id="openSyncBtn" class="btn small primary" type="button">Connect Sync URL</button>
+        </div>
+      </div>
+
+      <section id="summaryBar" class="summary-bar"></section>
+
+      <section class="controls">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <div id="viewSeg" class="seg">
+            <button data-v="u3" class="active" type="button">Unit 3 van</button>
+            <button data-v="f2" type="button">F2F3 pallets</button>
+            <button data-v="final" type="button">Final list</button>
+          </div>
+          <div id="f2Seg" class="seg hidden">
+            <button data-t="all" class="active" type="button">All F2F3</button>
+            <button data-t="refill" type="button">Shelf refill</button>
+            <button data-t="euro" type="button">Euro refill</button>
+            <button data-t="uk" type="button">UK pallet</button>
+          </div>
+        </div>
+        <div id="filterRow" class="filter-row">
+          <input id="searchInput" type="search" placeholder="Search SKU, product, location, pallet, supplier...">
+          <select id="palletSel" aria-label="Filter by pallet"></select>
+        </div>
+      </section>
+
+      <div id="content"></div>
+    </main>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
