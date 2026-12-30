@@ -28,13 +28,17 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=jan2wk1";
+} from "./parser.js?v=offleave1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=jan2wk1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=offleave1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=jan2wk1";
+import { rangeFromTab } from "./parser.js?v=offleave1";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=jan2wk1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=offleave1";
+import {
+  loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
+  bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
+} from "./offleave.js?v=offleave1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -98,6 +102,10 @@ app.addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
+  if (action === "offleave-open") {
+    if (canEditRota(login.user)) handleOffLeaveAction(button);
+    return;
+  }
   if (!login.user && !["login-key", "login-clear", "login-back"].includes(action)) return;
   if (action === "login-key") {
     const input = document.querySelector("#login-password");
@@ -240,7 +248,8 @@ async function loadActuals() {
 async function startApp() {
   state.person = isStaff() ? (login.user.person || login.user.name) : (localStorage.getItem(NAME_KEY) || "");
   try {
-    await Promise.all([loadRollingWeeks(true), loadActuals()]);
+    await Promise.all([loadOffLeave(), loadActuals()]);
+    await loadRollingWeeks(true);
     retryQueuedFormIssues();
     render();
     syncTaskTicks();
@@ -343,6 +352,7 @@ function weekFromCsv(name, csv, fromSnapshot) {
   const rows = parseCsv(csv);
   if (!sheetLooksLikeWeek(rows, name)) return null;
   const week = parseWeek(rows, name);
+  applyOffLeaveToWeek(week);
   week.fromSnapshot = fromSnapshot;
   cache.set(name, week);
   return week;
@@ -415,6 +425,7 @@ async function refresh() {
   render({ keepScroll: true });
   cache.clear();
   discoverGen += 1;
+  await loadOffLeave();
   if (state.slots) {
     await loadRollingWeeks(false);
     retryQueuedFormIssues();
@@ -448,6 +459,7 @@ async function loadTab(name, { fresh = false } = {}) {
       return null;
     }
     const week = parseWeek(rows, name);
+    applyOffLeaveToWeek(week);
     week.fromSnapshot = false;
     cache.set(name, week);
     return week;
@@ -632,6 +644,7 @@ function render({ keepScroll = false } = {}) {
         <h1>LEDSone Staff Rota</h1>
         <div class="bar-actions">
           <button type="button" class="ghost" data-action="view" data-view="issues" aria-pressed="${state.view === "issues"}">Issues</button>
+          ${offLeaveButtonHtml(login.user)}
           <button type="button" class="ghost" data-action="refresh">${state.refreshing ? "Loading…" : "Refresh"}</button>
           <button type="button" class="ghost" data-action="logout">Log out</button>
         </div>
@@ -759,7 +772,7 @@ function dayCard(day, offKeys, today, week, personName) {
   else if (kind === "leave") body = `<p class="state">Leave</p>`;
   else if (kind === "empty" && !times) body = `<p class="state">No task</p>`;
   else if (kind === "empty") body = times;
-  else body = `<ul class="lines">${day.lines.map((line) => lineItem(line, week, day, personName)).join("")}</ul>${times}`;
+  else body = `${clashNoteHtml(day)}<ul class="lines">${day.lines.map((line) => lineItem(line, week, day, personName)).join("")}</ul>${times}`;
   const todayMark = day.iso === today ? `<span class="today-mark">Today</span>` : "";
   const half = isHalfDay(day.iso) && kind !== "holiday" && kind !== "off" && kind !== "leave"
     ? `<p class="half-badge">Half day – finish 1 PM</p>`
@@ -1141,14 +1154,16 @@ function weekCell(task, day, week, siteId = "") {
   const cell = task.days.find((item) => item.key === day.key);
   if (cell && cell.holiday) return `<td class="holiday">Holiday</td>`;
   const editBtn = siteId && cell ? editButtonHtml({ week, siteId, task, day, user: login.user }) : "";
+  const clashNames = cell && cell.names && cell.names.length ? gridClashNames(week, day.key, cell.names) : [];
+  const clashMark = clashNames.length ? `<small class="clash-note">⚠ ${esc(clashNames.join(", "))}: off/leave</small>` : "";
   if (editBtn) {
     const tone = cell.leave && !cell.names.length ? " leave" : "";
-    return `<td class="editable${tone}">${editBtn}</td>`;
+    return `<td class="editable${tone}${clashNames.length ? " clash" : ""}">${editBtn}${clashMark}</td>`;
   }
   if (!cell || !cell.raw) return `<td></td>`;
   if (cell.leave && !cell.names.length) return `<td class="leave">Leave</td>`;
   if (cell.off || !cell.names.length) return `<td></td>`;
-  return `<td>${esc(cell.names.join(", "))}</td>`;
+  return `<td class="${clashNames.length ? "clash" : ""}">${esc(cell.names.join(", "))}${clashMark}</td>`;
 }
 
 function renderEditDialog() {
@@ -1196,6 +1211,11 @@ function personGridCell(person, day, week, offKeys) {
   if (kind === "leave") return `<td class="leave">Leave</td>`;
   if (kind === "empty") return `<td></td>`;
   const text = cell.lines.map((line) => taskLine(line).text).join(", ");
+  if (cell.clash) {
+    const note0 = morningGridNote(person.name, cell.lines, week, day.key);
+    const time0 = note0 ? `<small class="cell-time">${note0.split("\n").map((line) => esc(line)).join("<br>")}</small>` : "";
+    return `<td class="clash">${esc(text)}${time0}${clashNoteHtml(cell)}</td>`;
+  }
   const note = morningGridNote(person.name, cell.lines, week, day.key);
   const time = note
     ? `<small class="cell-time">${note.split("\n").map((line) => esc(line)).join("<br>")}</small>`
@@ -2255,3 +2275,21 @@ function summaryView() {
     ${body}
   </section>`;
 }
+
+function renderOffLeavePanel() {
+  let root = document.querySelector("#offleave-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "offleave-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = offLeavePanelHtml();
+}
+
+bindOffLeave({
+  rerender: renderOffLeavePanel,
+  reload: async () => { await refresh(); renderOffLeavePanel(); },
+  user: () => login.user,
+  weeks: () => state.weeks || [],
+  today: () => londonTodayIso(),
+});

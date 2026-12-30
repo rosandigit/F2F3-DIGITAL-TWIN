@@ -3,7 +3,7 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=jan2wk1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=offleave1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -169,7 +169,9 @@ export function editWarnings(week, siteId, taskName, dayKey, chosen) {
     if (person) {
       const offKeys = dayOffInfo(person.dayOff).keys;
       const kind = day ? personDayKind(day, week, offKeys) : (offKeys.has(dayKey) ? "off" : "empty");
-      if (kind === "off" || (!day && offKeys.has(dayKey))) warnings.push(`${name} is OFF on this day.`);
+      if (day && day.clash === "leave") warnings.push(`${name} is on leave on this day.`);
+      else if (day && day.clash === "off") warnings.push(`${name} is OFF on this day.`);
+      else if (kind === "off" || (!day && offKeys.has(dayKey))) warnings.push(`${name} is OFF on this day.`);
       else if (kind === "leave") warnings.push(`${name} is on leave on this day.`);
       else if (kind === "holiday") warnings.push(`${name} is on holiday on this day.`);
     }
@@ -307,7 +309,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=jan2wk1");
+  const { parseCsv } = await import("./parser.js?v=offleave1");
   return parseCsv(await response.text());
 }
 

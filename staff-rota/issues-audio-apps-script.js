@@ -33,7 +33,9 @@ function doGet(e) {
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
   } else if (params.action === "rotaEditSupport") {
-    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS };
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION };
+  } else if (params.action === "offLeave") {
+    try { payload = offLeavePayload(); } catch (err) { payload = { ok: false, error: String((err && err.message) || err) }; }
   } else {
     payload = { ok: true, service: "LEDSone staff issue recordings" };
   }
@@ -129,6 +131,7 @@ function doPost(e) {
     var body = parseBody(e);
     if (body.action === "taskTick") return saveTaskTick(body);
     if (body.action === "rotaEdit") return saveRotaEdit(body);
+    if (body.action === "offLeaveSave") return saveOffLeave(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");
@@ -524,4 +527,450 @@ function saveRotaEdit(body) {
   } catch (err) { /* log is optional */ }
   SpreadsheetApp.flush();
   return json(result);
+}
+
+
+// ---- Staff offs & leave -----------------------------------------------------
+// Tab "Staff offs & leave" in the task sheet is the single source of truth for weekly day offs and leave.
+// Layout: a "WEEKLY OFF" block (Name, Weekly off, From, Note, Updated by, Updated (UK)) and a
+// "LEAVE" block (Name, From, To, Note, Updated by, Updated (UK)). Weekly off rows are history:
+// the row with the latest From on or before a date gives that person's weekly off on that date.
+// GET  ?action=offLeave&callback=cb   -> {ok:true, weekly:[...], leave:[...]}
+// POST {action:"offLeaveSave", admin, auth, op:"weeklyOff", name, days:["Tue"], from:"yyyy-MM-dd"}
+// POST {action:"offLeaveSave", admin, auth, op:"leaveSave", name, from, to, note, original:{name, from, to}|null}
+// POST {action:"offLeaveSave", admin, auth, op:"leaveDelete", original:{name, from, to}}
+// Saves are admin-only (same check as rotaEdit). After saving, the PER PERSON block of every existing
+// week tab that has not ended is brought in line (OFF / LEAVE / blank, Day off column). Tasks are never
+// moved; clashes (tasks on a new off or leave day) are returned and logged in "Rota edits".
+var OFF_LEAVE_VERSION = 1;
+var OFF_LEAVE_TAB = "Staff offs & leave";
+var OL_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+var OL_SHORT = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+var OL_GREY = "#d9d9d9";
+
+function olIso(value) {
+  if (Object.prototype.toString.call(value) === "[object Date]") {
+    return Utilities.formatDate(value, SpreadsheetApp.openById(ROTA_SHEET_ID).getSpreadsheetTimeZone(), "yyyy-MM-dd");
+  }
+  var text = String(value == null ? "" : value).trim().replace(/^'/, "");
+  if (!text) return "";
+  var m = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return m[1] + "-" + m[2] + "-" + m[3];
+  m = text.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/);
+  if (m) return m[3] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[1]).slice(-2);
+  return "";
+}
+
+function olValidIso(text) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(text || ""))) return false;
+  var d = new Date(text + "T00:00:00Z");
+  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text;
+}
+
+function olAddDays(iso, n) {
+  var d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function olDayKey(iso) {
+  return OL_DAYS[(new Date(iso + "T00:00:00Z").getUTCDay() + 6) % 7];
+}
+
+function olDayKeys(text) {
+  var out = [];
+  if (Array.isArray(text)) text = text.join(",");
+  String(text || "").split(/\s*,\s*|\s*\/\s*|\s+and\s+|\s+/i).forEach(function (part) {
+    var k = part.trim().slice(0, 3).toLowerCase();
+    if (OL_DAYS.indexOf(k) >= 0 && k !== "sat" && out.indexOf(k) < 0) out.push(k);
+  });
+  return OL_DAYS.filter(function (k) { return out.indexOf(k) >= 0; });
+}
+
+function olDaysText(keys) {
+  return (keys || []).map(function (k) { return OL_SHORT[k] || k; }).join(", ");
+}
+
+function olSheet(book, create) {
+  var sheet = book.getSheetByName(OFF_LEAVE_TAB);
+  if (!sheet && create) {
+    sheet = book.insertSheet(OFF_LEAVE_TAB);
+    sheet.getRange(1, 1, 5, 6).setValues([
+      ["Staff offs & leave", "", "", "", "", ""],
+      ["Single source of truth for weekly day offs and leave. Edit from the rota page (admins only). Saturday is off for everyone.", "", "", "", "", ""],
+      ["", "", "", "", "", ""],
+      ["WEEKLY OFF", "", "", "", "", ""],
+      ["Name", "Weekly off", "From", "Note", "Updated by", "Updated (UK)"],
+    ]);
+  }
+  return sheet;
+}
+
+function olToken(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// Reads the tab into {weekly:[{row,name,days,from,note}], leave:[{row,name,from,to,note}], leaveHeaderRow, lastRow}
+function olRead(sheet) {
+  var data = { weekly: [], leave: [], weeklyHeaderRow: 0, leaveHeaderRow: 0, leaveTitleRow: 0, lastRow: 0 };
+  if (!sheet) return data;
+  var last = sheet.getLastRow();
+  data.lastRow = last;
+  if (last < 1) return data;
+  var values = sheet.getRange(1, 1, last, 6).getValues();
+  var block = "";
+  for (var r = 0; r < values.length; r++) {
+    var a = olToken(values[r][0]);
+    if (a === "weekly off") { block = "weekly"; continue; }
+    if (a === "leave") { block = "leave"; data.leaveTitleRow = r + 1; continue; }
+    if (a === "name") {
+      if (block === "weekly") data.weeklyHeaderRow = r + 1;
+      if (block === "leave") data.leaveHeaderRow = r + 1;
+      continue;
+    }
+    if (!a) continue;
+    var name = rotaName(values[r][0]);
+    if (block === "weekly") {
+      data.weekly.push({ row: r + 1, name: name, days: olDayKeys(values[r][1]), from: olIso(values[r][2]), note: String(values[r][3] || "").trim() });
+    } else if (block === "leave") {
+      data.leave.push({ row: r + 1, name: name, from: olIso(values[r][1]), to: olIso(values[r][2]) || olIso(values[r][1]), note: String(values[r][3] || "").trim() });
+    }
+  }
+  return data;
+}
+
+function olWeeklyOn(data, name, iso) {
+  var key = String(name || "").toLowerCase();
+  var best = null;
+  data.weekly.forEach(function (row) {
+    if (row.name.toLowerCase() !== key) return;
+    if (row.from && iso && row.from > iso) return;
+    if (!best) { best = row; return; }
+    if ((row.from || "") > (best.from || "") || ((row.from || "") === (best.from || "") && row.row > best.row)) best = row;
+  });
+  return best ? best.days : null;
+}
+
+function olLeaveOn(data, name, iso) {
+  var key = String(name || "").toLowerCase();
+  for (var i = 0; i < data.leave.length; i++) {
+    var l = data.leave[i];
+    if (l.name.toLowerCase() === key && l.from && iso >= l.from && iso <= (l.to || l.from)) return l;
+  }
+  return null;
+}
+
+function offLeavePayload() {
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var data = olRead(olSheet(book, false));
+  return {
+    ok: true,
+    offLeave: OFF_LEAVE_VERSION,
+    weekly: data.weekly.map(function (w) { return { name: w.name, days: w.days, from: w.from, note: w.note }; }),
+    leave: data.leave.map(function (l) { return { name: l.name, from: l.from, to: l.to, note: l.note }; }),
+  };
+}
+
+function olWeekRange(tabName) {
+  var m = String(tabName || "").match(/^Week (\d{2})\.(\d{2})\.(\d{4}) - (\d{2})\.(\d{2})\.(\d{4})(?: \(DRAFT\))?$/);
+  if (!m) return null;
+  return { start: m[3] + "-" + m[2] + "-" + m[1], end: m[6] + "-" + m[5] + "-" + m[4] };
+}
+
+function olShortDate(iso) {
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var p = iso.split("-");
+  return Number(p[2]) + " " + months[Number(p[1]) - 1];
+}
+
+function olLeaveLabel(l) {
+  var a = olShortDate(l.from), b = olShortDate(l.to || l.from);
+  if (l.from === (l.to || l.from)) return "Leave " + a;
+  var sameMonth = l.from.slice(0, 7) === l.to.slice(0, 7);
+  return "Leave " + (sameMonth ? String(Number(l.from.slice(8))) : a) + " – " + b;
+}
+
+// Grid tasks each person has on each day, used to find clashes.
+function olGridTasks(values) {
+  var found = {}; // name|day -> [{site, task}]
+  var section = "";
+  var header = null;
+  for (var r = 0; r < values.length; r++) {
+    var kind = rotaSection(values[r][0]);
+    if (kind) { section = kind; header = null; continue; }
+    if (section !== "u3" && section !== "f2") continue;
+    if (/^task\s*\/\s*role$/i.test(String(values[r][0]).trim())) {
+      header = {};
+      for (var c = 1; c < values[r].length; c++) { var k = rotaDayKey(values[r][c]); if (k) header[k] = c; }
+      continue;
+    }
+    if (!header) continue;
+    var task = String(values[r][0] || "").trim().replace(/\s+/g, " ");
+    if (!task) continue;
+    for (var day in header) {
+      var text = String(values[r][header[day]] || "").trim();
+      if (!text || /^(off|leave|holiday.*)$/i.test(text)) continue;
+      rotaSplitNames(text).forEach(function (n) {
+        var key = n.toLowerCase() + "|" + day;
+        (found[key] = found[key] || []).push({ site: section === "u3" ? "Unit 3" : "F2&F3", task: task });
+      });
+    }
+  }
+  return found;
+}
+
+function olLineSiteTask(line) {
+  var m = String(line || "").trim().match(/^(U3\/F2F3|F2F3\/U3|U3|F2F3|Unit 3|F2&F3)\s+(.+)$/i);
+  if (!m) return { site: "", task: String(line || "").trim() };
+  var pre = m[1].toLowerCase().replace(/\s+/g, "");
+  var site = (pre === "u3/f2f3" || pre === "f2f3/u3") ? "Unit 3 / F2&F3" : (pre === "u3" || pre === "unit3") ? "Unit 3" : "F2&F3";
+  return { site: site, task: m[2].trim() };
+}
+
+// Bring one week tab's PER PERSON block in line with the off/leave data.
+// onlyNames: limit to these people (lower case) or null for everyone. notBefore: skip days before this iso.
+function olSyncWeek(book, sheet, data, todayIso, onlyNames, notBefore, dryRun) {
+  var range = olWeekRange(sheet.getName());
+  if (!range || range.end < todayIso) return null;
+  var values = sheet.getDataRange().getDisplayValues();
+  var pStart = -1;
+  for (var p = 0; p < values.length; p++) if (rotaSection(values[p][0]) === "person") { pStart = p; break; }
+  if (pStart < 0) return null;
+  var ph = -1;
+  for (var q = pStart + 1; q < values.length; q++) if (/^name$/i.test(String(values[q][0]).trim())) { ph = q; break; }
+  if (ph < 0) return null;
+  var dayCols = {};
+  var offCol = -1;
+  for (var c = 1; c < values[ph].length; c++) {
+    var k = rotaDayKey(values[ph][c]);
+    if (k) dayCols[k] = c;
+    if (/day\s*off/i.test(String(values[ph][c]))) offCol = c;
+  }
+  // Holiday days: every non-empty grid cell that day says holiday.
+  var holidayDay = {};
+  (function () {
+    var section = "";
+    var header = null;
+    var seen = {};
+    var nonHoliday = {};
+    for (var r = 0; r < pStart; r++) {
+      var kind = rotaSection(values[r][0]);
+      if (kind) { section = kind; header = null; continue; }
+      if (section !== "u3" && section !== "f2") continue;
+      if (/^task\s*\/\s*role$/i.test(String(values[r][0]).trim())) {
+        header = {};
+        for (var cc = 1; cc < values[r].length; cc++) { var kk = rotaDayKey(values[r][cc]); if (kk) header[kk] = cc; }
+        continue;
+      }
+      if (!header) continue;
+      for (var d in header) {
+        var t = String(values[r][header[d]] || "").trim();
+        if (!t) continue;
+        seen[d] = true;
+        if (!/^holiday/i.test(t)) nonHoliday[d] = true;
+      }
+    }
+    for (var dd in seen) holidayDay[dd] = !nonHoliday[dd];
+  })();
+  var grid = olGridTasks(values);
+  var changes = [];
+  var clashes = [];
+  for (var pr = ph + 1; pr < values.length; pr++) {
+    var name = rotaName(values[pr][0]);
+    if (!name) continue;
+    if (onlyNames && onlyNames.indexOf(name.toLowerCase()) < 0) continue;
+    var weekOffKeys = [];
+    var weekLeaves = [];
+    for (var di = 0; di < OL_DAYS.length; di++) {
+      var day = OL_DAYS[di];
+      if (day === "sat" || dayCols[day] == null) continue;
+      var iso = olAddDays(range.start, di);
+      var col = dayCols[day];
+      var cell = String(values[pr][col] || "").trim();
+      var isHoliday = /^holiday/i.test(cell) || holidayDay[day];
+      var leave = olLeaveOn(data, name, iso);
+      var offs = olWeeklyOn(data, name, iso);
+      var isOff = Boolean(offs && offs.indexOf(day) >= 0);
+      if (isOff) weekOffKeys.push(day);
+      if (leave && !weekLeaves.some(function (l) { return l.from === leave.from && l.to === leave.to; })) weekLeaves.push(leave);
+      if (isHoliday) continue;
+      if (notBefore && iso < notBefore) continue;
+      var want = leave ? "LEAVE" : isOff ? "OFF" : "";
+      var lines = rotaLines(cell);
+      var isOffCell = /^off$/i.test(cell);
+      var isLeaveCell = /^leave$/i.test(cell);
+      var blank = !cell;
+      if (lines.length) {
+        if (want) {
+          var tasks = lines.map(olLineSiteTask);
+          clashes.push({ week: sheet.getName(), tab: sheet.getName(), date: iso, day: OL_SHORT[day] + " " + olShortDate(iso), person: name, reason: want === "LEAVE" ? "Leave" : "Day off", site: "", task: tasks.map(function (t) { return (t.site ? t.site + " " : "") + t.task; }).join("; ") });
+        }
+        continue;
+      }
+      var gridTasks = grid[name.toLowerCase() + "|" + day] || [];
+      if (gridTasks.length) {
+        if (want && !isOffCell && !isLeaveCell) {
+          clashes.push({ week: sheet.getName(), tab: sheet.getName(), date: iso, day: OL_SHORT[day] + " " + olShortDate(iso), person: name, reason: want === "LEAVE" ? "Leave" : "Day off", site: "", task: gridTasks.map(function (t) { return t.site + " " + t.task; }).join("; ") });
+        }
+        continue;
+      }
+      if (!(blank || isOffCell || isLeaveCell)) continue;
+      if (cell === want) {
+        if (want === "OFF" && !dryRun) sheet.getRange(pr + 1, col + 1).setBackground(OL_GREY);
+        continue;
+      }
+      changes.push({ person: name, day: OL_SHORT[day], before: cell, after: want });
+      if (!dryRun) {
+        var target = sheet.getRange(pr + 1, col + 1);
+        target.setValue(want);
+        target.setBackground(want === "OFF" ? OL_GREY : null);
+      }
+    }
+    if (offCol >= 0) {
+      var oldOff = String(values[pr][offCol] || "");
+      var keep = oldOff.split(/\n+/).map(function (l) { return l.trim(); }).filter(function (l) { return /holiday/i.test(l); });
+      var newLines = ["Sat"].concat(weekOffKeys.map(function (k) { return OL_SHORT[k]; })).concat(keep).concat(weekLeaves.map(olLeaveLabel));
+      var newOff = newLines.join("\n");
+      if (newOff !== oldOff.trim()) {
+        changes.push({ person: name, day: "Day off", before: oldOff, after: newOff });
+        if (!dryRun) sheet.getRange(pr + 1, offCol + 1).setValue(newOff);
+      }
+    }
+  }
+  return { tab: sheet.getName(), changes: changes, clashes: clashes };
+}
+
+function olSyncWeeks(book, data, onlyNames, notBefore, dryRun) {
+  var todayIso = Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd");
+  var out = { weeks: [], clashes: [] };
+  book.getSheets().forEach(function (sheet) {
+    if (!olWeekRange(sheet.getName())) return;
+    var res = olSyncWeek(book, sheet, data, todayIso, onlyNames, notBefore, dryRun);
+    if (!res) return;
+    out.weeks.push({ tab: res.tab, changes: res.changes });
+    out.clashes = out.clashes.concat(res.clashes);
+  });
+  return out;
+}
+
+function olLog(book, admin, what, before, after, sync) {
+  try {
+    var log = book.getSheetByName(ROTA_EDIT_LOG);
+    if (!log) {
+      log = book.insertSheet(ROTA_EDIT_LOG);
+      log.appendRow(["Timestamp (UK)", "Admin", "Week tab", "Site", "Task", "Day", "Before", "After", "PER PERSON changes"]);
+      log.getRange(1, 1, 1, 9).setFontWeight("bold");
+    }
+    var pp = sync.weeks.filter(function (w) { return w.changes.length; }).map(function (w) {
+      return w.tab + ": " + w.changes.map(function (c) { return c.person + " " + c.day + " " + JSON.stringify(c.before) + " -> " + JSON.stringify(c.after); }).join(" | ");
+    }).join(" || ");
+    if (sync.clashes.length) pp += (pp ? " || " : "") + "Clashes: " + sync.clashes.map(function (c) { return c.person + " " + c.day + " " + c.task; }).join("; ");
+    log.appendRow([Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm"), admin, OFF_LEAVE_TAB, "Staff off & leave", what, "", before, after, pp]);
+  } catch (err) { /* log is optional */ }
+}
+
+function olStamp() {
+  return Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm");
+}
+
+function olFindLeave(data, original) {
+  if (!original) return null;
+  var name = rotaName(original.name).toLowerCase();
+  for (var i = 0; i < data.leave.length; i++) {
+    var l = data.leave[i];
+    if (l.name.toLowerCase() === name && l.from === olIso(original.from) && (l.to || l.from) === (olIso(original.to) || olIso(original.from))) return l;
+  }
+  return null;
+}
+
+function saveOffLeave(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change offs and leave." });
+  var op = String(body.op || "");
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var sheet = olSheet(book, true);
+  var data = olRead(sheet);
+  var dryRun = Boolean(body.dryRun);
+  var name = rotaName(body.name);
+  if (!name && op !== "leaveDelete") return json({ ok: false, error: "Choose a person." });
+  var stamp = olStamp();
+  var what = "", before = "", after = "", onlyNames = null, notBefore = "";
+
+  if (op === "weeklyOff") {
+    var from = String(body.from || "").trim();
+    if (!olValidIso(from)) return json({ ok: false, error: "Choose a valid from date." });
+    var days = olDayKeys(body.days || []);
+    var prev = olWeeklyOn(data, name, from) || [];
+    before = name + ": " + (olDaysText(prev) || "no weekly off");
+    after = name + ": " + (olDaysText(days) || "no weekly off") + " from " + from;
+    what = "Weekly off";
+    if (!dryRun) {
+      var same = data.weekly.filter(function (w) { return w.name.toLowerCase() === name.toLowerCase() && w.from === from; })[0];
+      if (same) {
+        sheet.getRange(same.row, 2, 1, 5).setValues([[olDaysText(days), "'" + from, same.note, admin, "'" + stamp]]);
+      } else {
+        var at = data.leaveTitleRow ? data.leaveTitleRow - 1 : sheet.getLastRow();
+        // Insert before the blank line that separates the blocks, so the LEAVE block stays below.
+        if (data.leaveTitleRow) {
+          sheet.insertRowBefore(data.leaveTitleRow);
+          at = data.leaveTitleRow;
+        } else {
+          at = sheet.getLastRow() + 1;
+        }
+        sheet.getRange(at, 1, 1, 6).setValues([[name, olDaysText(days), "'" + from, "", admin, "'" + stamp]]);
+      }
+    }
+    onlyNames = [name.toLowerCase()];
+    notBefore = from;
+  } else if (op === "leaveSave" || op === "leaveDelete") {
+    var original = body.original || null;
+    var existing = original ? olFindLeave(data, original) : null;
+    if (original && !existing) return json({ ok: false, conflict: true, error: "This leave was changed by someone else. Refresh and try again." });
+    if (op === "leaveDelete") {
+      if (!existing) return json({ ok: false, error: "Leave not found." });
+      name = existing.name;
+      what = "Leave deleted";
+      before = existing.name + ": " + existing.from + " to " + existing.to + (existing.note ? " (" + existing.note + ")" : "");
+      after = "";
+      if (!dryRun) sheet.deleteRow(existing.row);
+    } else {
+      var lf = String(body.from || "").trim();
+      var lt = String(body.to || "").trim() || lf;
+      if (!olValidIso(lf) || !olValidIso(lt)) return json({ ok: false, error: "Choose valid leave dates." });
+      if (lt < lf) return json({ ok: false, error: "The leave end date is before the start date." });
+      var note = String(body.note || "").trim().slice(0, 200);
+      what = existing ? "Leave changed" : "Leave added";
+      before = existing ? existing.name + ": " + existing.from + " to " + existing.to + (existing.note ? " (" + existing.note + ")" : "") : "";
+      after = name + ": " + lf + " to " + lt + (note ? " (" + note + ")" : "");
+      if (!dryRun) {
+        if (existing) {
+          sheet.getRange(existing.row, 1, 1, 6).setValues([[name, "'" + lf, "'" + lt, note, admin, "'" + stamp]]);
+        } else {
+          var row = Math.max(sheet.getLastRow() + 1, (data.leaveHeaderRow || 0) + 1);
+          if (!data.leaveHeaderRow) {
+            sheet.getRange(row + 1, 1, 2, 6).setValues([["LEAVE", "", "", "", "", ""], ["Name", "From", "To", "Note", "Updated by", "Updated (UK)"]]);
+            row = row + 3;
+          }
+          sheet.getRange(row, 1, 1, 6).setValues([[name, "'" + lf, "'" + lt, note, admin, "'" + stamp]]);
+        }
+      }
+    }
+    onlyNames = [name.toLowerCase()];
+    if (existing) onlyNames.indexOf(existing.name.toLowerCase()) < 0 && onlyNames.push(existing.name.toLowerCase());
+  } else {
+    return json({ ok: false, error: "Unknown change." });
+  }
+
+  SpreadsheetApp.flush();
+  var fresh = olRead(olSheet(book, false));
+  var sync = olSyncWeeks(book, fresh, onlyNames, notBefore, dryRun);
+  if (!dryRun) olLog(book, admin, what, before, after, sync);
+  SpreadsheetApp.flush();
+  var payload = offLeavePayload();
+  payload.saved = !dryRun;
+  payload.dryRun = dryRun;
+  payload.change = { what: what, before: before, after: after };
+  payload.weeks = sync.weeks;
+  payload.clashes = sync.clashes;
+  return json(payload);
 }
