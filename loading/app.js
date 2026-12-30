@@ -1,6 +1,5 @@
 (() => {
   const CFG = window.LOADING_CONFIG || {};
-  const LS_PWD = "ukload_pwd_v1";
   // Only a name saved with "Remember me" is kept between visits.
   const LS_WHO = "ukload_who_remembered_v2";
   const LS_NAMES = "ukload_names_v1";
@@ -69,33 +68,14 @@
     }
   }
 
-  function b64ToBytes(b64) {
-    const bin = atob(b64);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return arr;
-  }
-
-  async function decryptPayload(enc, password) {
-    const salt = b64ToBytes(enc.salt);
-    const iv = b64ToBytes(enc.iv);
-    const ct = b64ToBytes(enc.ct);
-    const keyMat = await crypto.subtle.importKey(
-      "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]
-    );
-    const aesKey = await crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt, iterations: enc.iter || 100000, hash: "SHA-256" },
-      keyMat, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
-    );
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct);
-    return JSON.parse(new TextDecoder().decode(plain));
-  }
-
   function cartonKey(cId, pId, ln, num) {
     return `${cId}|${pId}|${ln.s}|${ln.d}|${num}`;
   }
 
   function loadLocalState() {
+    // Ignore and remove the name automatically saved by the first version.
+    lsDel("ukload_who_v1");
+    lsDel("ukload_pwd_v1");
     who = lsGet(LS_WHO, "");
     try {
       const saved = JSON.parse(lsGet(LS_NAMES, "[]"));
@@ -546,6 +526,7 @@
     else lsDel(LS_WHO);
     $("customName").value = "";
     $("nameModal").classList.add("hidden");
+    if (!DATA) $("loadScreen").classList.remove("hidden");
     render();
   }
 
@@ -570,7 +551,9 @@
 
   function startApp(payload) {
     DATA = payload;
+    const chosen = who;
     loadLocalState();
+    if (chosen) who = chosen;
     cid = DATA.containers[0].id;
 
     const sel = $("containerSel");
@@ -580,7 +563,7 @@
     $("sheetLinkModal").href = CFG.SHEET_URL || "#";
     $("sheetLinkBanner").href = CFG.SHEET_URL || "#";
 
-    $("lockScreen").classList.add("hidden");
+    $("loadScreen").classList.add("hidden");
     $("app").classList.remove("hidden");
 
     if (syncUrl) {
@@ -599,52 +582,46 @@
     render();
   }
 
-  async function tryUnlock(password, save) {
-    const errEl = $("lockErr");
-    errEl.classList.add("hidden");
-    $("unlockBtn").disabled = true;
-    $("unlockBtn").textContent = "Unlocking...";
+  async function loadData() {
     try {
-      const res = await fetch("./data.enc.json?v=20261230-0953", { cache: "no-cache" });
-      if (!res.ok) throw new Error("Could not load encrypted data");
-      const enc = await res.json();
-      const payload = await decryptPayload(enc, password);
-      if (save) lsSet(LS_PWD, password);
-      else lsDel(LS_PWD);
-      try {
-        startApp(payload);
-      } catch (startErr) {
-        console.error(startErr);
-        errEl.textContent = "The page could not finish loading. Please reload.";
-        errEl.classList.remove("hidden");
-      }
+      const res = await fetch("./data.json?v=20261230-0958", { cache: "no-cache" });
+      if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
+      const payload = await res.json();
+      startApp(payload);
     } catch (e) {
-      errEl.textContent = "Wrong password. Please enter the same password used for the F2F3 Digital Twin page and try again.";
-      errEl.classList.remove("hidden");
-      lsDel(LS_PWD);
-    } finally {
-      $("unlockBtn").disabled = false;
-      $("unlockBtn").textContent = "Unlock";
+      console.error(e);
+      $("loadMsg").textContent = "The pallet data could not load. Check your connection and try again.";
+      $("retryLoadBtn").classList.remove("hidden");
+      $("loadScreen").classList.remove("hidden");
     }
   }
 
+  // GitHub Pages can cache index.html; check for a newer version without using that cache.
+  const PAGE_VERSION = "20261230-0958";
+  let checkingVersion = false;
+  async function checkVersion() {
+    if (checkingVersion) return;
+    checkingVersion = true;
+    try {
+      const res = await fetch("./version.json?_=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) return;
+      const info = await res.json();
+      if (info.version && info.version !== PAGE_VERSION) {
+        const guard = "ukload_reload_" + info.version;
+        try {
+          if (sessionStorage.getItem(guard)) return;
+          sessionStorage.setItem(guard, "1");
+        } catch {}
+        const url = new URL(location.href);
+        url.searchParams.set("v", info.version);
+        location.replace(url.toString());
+      }
+    } catch {}
+    finally { checkingVersion = false; }
+  }
+
   // Wire events
-  $("unlockBtn").addEventListener("click", () => {
-    const p = $("pwdInput").value;
-    if (!p) {
-      $("lockErr").textContent = "Please enter the password.";
-      $("lockErr").classList.remove("hidden");
-      return;
-    }
-    tryUnlock(p, $("rememberPwd").checked);
-  });
-  $("pwdInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("unlockBtn").click();
-  });
-  $("lockBtn").addEventListener("click", () => {
-    lsDel(LS_PWD);
-    location.reload();
-  });
+  $("retryLoadBtn").addEventListener("click", () => location.reload());
 
   $("containerSel").addEventListener("change", (e) => {
     cid = e.target.value;
@@ -739,17 +716,19 @@
   $("zoomModal").addEventListener("click", () => $("zoomModal").classList.add("hidden"));
 
   window.addEventListener("pageshow", (e) => {
-    if (e.persisted && DATA && !lsGet(LS_WHO, "")) {
+    if (e.persisted && !lsGet(LS_WHO, "")) {
       who = "";
       openNameModal();
       render();
     }
   });
 
-  // Auto-unlock if remembered
-  const savedPwd = lsGet(LS_PWD, "");
-  if (savedPwd) {
-    $("pwdInput").value = savedPwd;
-    tryUnlock(savedPwd, true);
-  }
+  // First screen: name picker, unless the person chose to remember their name.
+  loadLocalState();
+  if (!who) openNameModal();
+  else $("loadScreen").classList.remove("hidden");
+  loadData();
+  checkVersion();
+  setInterval(checkVersion, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
 })();

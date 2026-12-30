@@ -2,23 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>UK Containers — Unit 3 &amp; F2F3 Pallet Loading</title>
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=20261230-0953">
+  <link rel="stylesheet" href="./styles.css?v=20261230-0958-0953">
 </head>
 <body>
-  <!-- Password Gate -->
-  <div id="lockScreen" class="overlay">
+  <div id="loadScreen" class="overlay hidden">
     <div class="modal">
       <h2>UK Containers Pallet Loading</h2>
-      <p>Enter the warehouse password to unlock container pallet plans and product photos.</p>
-      <input id="pwdInput" class="field" type="password" placeholder="Warehouse password" autocomplete="current-password">
-      <label class="row" style="margin:10px 0 14px;font-size:13px;color:var(--muted)">
-        <input id="rememberPwd" type="checkbox" checked> Remember on this phone
-      </label>
-      <button id="unlockBtn" class="btn primary" style="width:100%">Unlock</button>
-      <div id="lockErr" class="err hidden" role="alert"></div>
+      <p id="loadMsg">Loading pallet plans...</p>
+      <button id="retryLoadBtn" class="btn primary hidden" type="button">Try again</button>
     </div>
   </div>
 
@@ -76,7 +73,6 @@
         <div class="row" style="flex-wrap:wrap">
           <button id="syncBadge" class="badge warn" type="button">Local only</button>
           <button id="refreshBtn" class="btn small" type="button">Refresh</button>
-          <button id="lockBtn" class="btn small" type="button" title="Lock page">Lock</button>
         </div>
       </div>
     </header>
@@ -118,7 +114,8 @@
     </main>
   </div>
 
-  <script src="./config.js?v=20261230-0953"></script>
-  <script src="./app.js?v=20261230-0953"></script>
+  <script src="./config.js?v=20261230-0958-0953"></script>
+  <script src="./app.js?v=20261230-0958-0953"></script>
+  <span id="pageVersion" style="display:block;text-align:center;padding:12px;font-size:11px;color:#64748b">Version 20261230-0958</span>
 </body>
 </html>

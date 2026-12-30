@@ -249,3 +249,6 @@ details.fin-pal summary { padding: 10px 14px; font-weight: 700; font-size: 13.5p
 
 #nameModal .hidden, .hidden#showAddNameBtn, #closeNameBtn.hidden { display: none !important; }
 .hidden { display: none !important; }
+
+#loadScreen { z-index: 90; }
+#loadScreen.hidden { display: none !important; }
