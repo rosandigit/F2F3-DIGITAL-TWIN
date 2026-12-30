@@ -1805,10 +1805,14 @@
       renderProducts(c, root);
       return;
     }
+    const openFinal = new Set([...root.querySelectorAll("details.fin-pal[open]")].map((d) => d.dataset.finalKey));
     root.innerHTML = "";
 
     if (view === "final") {
       renderFinal(c, root);
+      for (const d of root.querySelectorAll("details.fin-pal")) {
+        if (openFinal.has(d.dataset.finalKey)) d.open = true;
+      }
       return;
     }
     if (view === "f2") {
@@ -1999,6 +2003,7 @@
       const d = palletTickedCount(p);
       const det = document.createElement("details");
       det.className = "fin-pal";
+      det.dataset.finalKey = c.id + "|" + p.id;
       det.innerHTML = `
         <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h.toFixed(2)} m · ${esc(p.sup)})</summary>
         <div class="tbl-wrap">
@@ -2100,7 +2105,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1721", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1725", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2113,7 +2118,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1721";
+  const PAGE_VERSION = "20261230-1725";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
