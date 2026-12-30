@@ -605,7 +605,7 @@
     $("unlockBtn").disabled = true;
     $("unlockBtn").textContent = "Unlocking...";
     try {
-      const res = await fetch("./data.enc.json?v=20261230-0940", { cache: "no-cache" });
+      const res = await fetch("./data.enc.json?v=20261230-0953", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load encrypted data");
       const enc = await res.json();
       const payload = await decryptPayload(enc, password);
@@ -619,7 +619,7 @@
         errEl.classList.remove("hidden");
       }
     } catch (e) {
-      errEl.textContent = "Wrong password. Please try again.";
+      errEl.textContent = "Wrong password. Please enter the same password used for the F2F3 Digital Twin page and try again.";
       errEl.classList.remove("hidden");
       lsDel(LS_PWD);
     } finally {
@@ -631,7 +631,11 @@
   // Wire events
   $("unlockBtn").addEventListener("click", () => {
     const p = $("pwdInput").value;
-    if (!p) return;
+    if (!p) {
+      $("lockErr").textContent = "Please enter the password.";
+      $("lockErr").classList.remove("hidden");
+      return;
+    }
     tryUnlock(p, $("rememberPwd").checked);
   });
   $("pwdInput").addEventListener("keydown", (e) => {
