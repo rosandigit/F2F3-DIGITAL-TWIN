@@ -120,28 +120,42 @@
   async function pollRemote() {
     if (!syncUrl || polling) return;
     polling = true;
+    const requested = cid;
+    const pollStart = Date.now();
     try {
       const sep = syncUrl.includes("?") ? "&" : "?";
-      const res = await fetch(`${syncUrl}${sep}container=${encodeURIComponent(cid)}&_=${Date.now()}`, {
+      const res = await fetch(`${syncUrl}${sep}container=${encodeURIComponent(requested)}&_=${Date.now()}`, {
         method: "GET", cache: "no-store"
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
       if (!data || !data.ok) throw new Error(data && data.error || "Bad response");
-      // Replace ticks for current container with authoritative remote state
-      const prefix = cid + "|";
-      const aprefix = "ALLOC|" + cid + "|";
+      const before = productState();
+      // Replace ticks for the requested container with authoritative remote state
+      const cId = requested;
+      const prefix = cId + "|";
+      const aprefix = "ALLOC|" + cId + "|";
+      const keepLocal = (k) => {
+        const st = allocLocal.get(k);
+        return !!st && (allocProtected(k) || pollStart <= (st.confirmedAt || 0));
+      };
       for (const k of Object.keys(ticks)) {
-        if (k.startsWith(prefix) || (k.startsWith(aprefix) && !allocPending.has(k))) delete ticks[k];
+        if (k.startsWith(prefix) || (k.startsWith(aprefix) && !keepLocal(k))) delete ticks[k];
       }
       for (const [k, v] of Object.entries(data.ticks || {})) {
-        if (allocPending.has(k)) continue;
+        if (keepLocal(k)) continue;
         ticks[k] = v;
+      }
+      for (const [k, st] of allocLocal) {
+        if (st.cId === cId && st.status === "saved" && !keepLocal(k)) allocLocal.delete(k);
       }
       saveLocalTicks();
       lastSyncStr = slNow().slice(-5);
       setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
-      if (!editingProduct()) render();
+      if (view === "products" || !editingProduct()) {
+        if (view !== "products" || before !== productState()) render();
+        else updateAllocStatuses();
+      }
     } catch (err) {
       setSyncBadge("err", "Sync error (retry)");
     } finally {
@@ -249,8 +263,6 @@
   //   Key "ALLOC|<container>|<sku>", Ticked TRUE, Who "A1~<unit3 boxes>~<shelf target>~<name>".
   // Resetting to the plan writes Ticked FALSE, so the row stops being returned.
   let prodFilter = "all"; // all | u3 | bal
-  const allocPending = new Map(); // key -> local entry not yet confirmed by the server
-  const allocTimers = new Map();
 
   function allocKey(cId, sku) { return `ALLOC|${cId}|${sku}`; }
   function isAllocKey(k) { return k.startsWith("ALLOC|"); }
@@ -258,10 +270,12 @@
   function parseAlloc(v) {
     if (!v) return null;
     const parts = String(v.who || "").split("~");
-    if (parts[0] !== "A1" || parts.length < 4) return null;
-    const u = parseInt(parts[1], 10), s = parseInt(parts[2], 10);
-    if (isNaN(u) || isNaN(s)) return null;
-    return { u, s, by: parts.slice(3).join("~"), at: tickTime(v), ms: Number(v.ms) || 0 };
+    if ((parts[0] !== "A1" && parts[0] !== "A2") || parts.length < 4) return null;
+    const u = parseInt(parts[1], 10);
+    const auto = parts[0] === "A2" && parts[2] === "auto";
+    const s = auto ? null : parseInt(parts[2], 10);
+    if (isNaN(u) || (!auto && isNaN(s))) return null;
+    return { u, s, auto, legacy: parts[0] === "A1", by: parts.slice(3).join("~"), at: tickTime(v), ms: Number(v.ms) || 0 };
   }
 
   function clampInt(n, lo, hi) {
@@ -273,10 +287,24 @@
   function productAlloc(cId, p) {
     const saved = parseAlloc(ticks[allocKey(cId, p.s)]);
     const u = clampInt(saved ? saved.u : p.u3, 0, p.tot);
-    const target = Math.max(0, saved ? saved.s : p.sh);
     const bal = p.tot - u;
-    const shelf = Math.min(target, bal);
-    return { u, target, bal, shelf, pal: bal - shelf, saved, full: u >= p.tot };
+    let shelf, target, explicit = false;
+    if (!saved) {
+      // Untouched products and "Reset to plan" show the original plan.
+      target = p.sh;
+      shelf = Math.min(target, bal);
+    } else {
+      // Older edits saved the plan's shelf count automatically; treat those as automatic too.
+      const auto = saved.auto || (saved.legacy && saved.s === p.sh);
+      if (auto) {
+        shelf = bal;
+      } else {
+        explicit = true;
+        shelf = clampInt(saved.s, 0, bal);
+      }
+      target = shelf;
+    }
+    return { u, target, bal, shelf, pal: bal - shelf, saved, explicit, full: u >= p.tot };
   }
 
   // Split pallet boxes over the plan's pallets: plan order and plan counts first,
@@ -331,7 +359,7 @@
 
     const chips = [`<span class="chip chip-u3">Unit 3 · ${a.u}</span>`];
     if (!a.full) {
-      if (a.shelf > 0) chips.push(`<span class="chip chip-sh">Shelf · ${a.shelf}</span>`);
+      if (a.shelf > 0) chips.push(`<span class="chip chip-sh">Refill · ${a.shelf}</span>`);
       if (a.pal > 0) chips.push(`<span class="chip chip-pl">Pallet · ${a.pal}</span>`);
     }
 
@@ -352,8 +380,8 @@
       }
       flow = `
         <div class="prow prow-sh">
-          <div class="prow-head"><span class="chip chip-sh">2 · F2F3 shelf</span><span class="ploc">Shelf: ${shelfLoc}</span></div>
-          ${stepper("sh", a.shelf, "Boxes to shelf")}
+          <div class="prow-head"><span class="chip chip-sh">2 · Refill (F2F3 shelf)</span><span class="ploc">Shelf: ${shelfLoc}</span></div>
+          ${stepper("sh", a.shelf, "Boxes to refill")}
         </div>
         <div class="prow prow-pl">
           <div class="prow-head"><span class="chip chip-pl">3 · F2F3 pallet · ${a.pal}</span></div>
@@ -364,7 +392,7 @@
     const by = a.saved
       ? `<div class="set-by">Set by <b>${esc(a.saved.by)}</b> · ${esc(a.saved.at)}</div>`
       : `<div class="set-by plan">Plan default</div>`;
-    const changed = a.saved && (a.u !== p.u3 || a.target !== p.sh);
+    const changed = !!a.saved;
 
     card.innerHTML = `
       <div class="pcard-top">
@@ -384,7 +412,7 @@
         </div>
       </div>
       ${flow}
-      <div class="pcard-foot">${by}${changed ? `<button type="button" class="reset-btn" data-act="reset">Reset to plan</button>` : ""}</div>`;
+      <div class="pcard-foot">${by}<span class="save-holder">${allocStatusHtml(allocKey(c.id, p.s))}</span>${changed ? `<button type="button" class="reset-btn" data-act="reset">Reset to plan</button>` : ""}</div>`;
 
     const imgEl = card.querySelector("img.pthumb");
     if (imgEl) imgEl.addEventListener("click", () => { $("zoomImg").src = img; $("zoomModal").classList.remove("hidden"); });
@@ -396,8 +424,10 @@
     const q = query.trim().toLowerCase();
     const list = prods.filter((p) => {
       const a = productAlloc(c.id, p);
-      if (prodFilter === "u3" && a.u <= 0) return false;
-      if (prodFilter === "bal" && a.bal <= 0) return false;
+      // Keep a card in place while the user is changing it.
+      const holding = allocProtected(allocKey(c.id, p.s));
+      if (!holding && prodFilter === "u3" && a.u <= 0) return false;
+      if (!holding && prodFilter === "bal" && a.bal <= 0) return false;
       if (!q) return true;
       return p.s.toLowerCase().includes(q) || p.n.toLowerCase().includes(q) ||
         p.loc.some((l) => l.toLowerCase().includes(q)) || (p.bulk || "").toLowerCase().includes(q) ||
@@ -407,10 +437,79 @@
       root.innerHTML = `<div class="stat-card">No matching products.</div>`;
       return;
     }
-    const wrap = document.createElement("div");
-    wrap.className = "plist";
-    for (const p of list) wrap.appendChild(productCard(c, p));
-    root.appendChild(wrap);
+    let wrap = root.querySelector(":scope > .plist");
+    if (!wrap) {
+      root.innerHTML = "";
+      wrap = document.createElement("div");
+      wrap.className = "plist";
+      root.appendChild(wrap);
+    }
+    const existing = new Map([...wrap.children].map((el) => [el.dataset.sku, el]));
+    const wanted = new Set(list.map((p) => p.s));
+    for (const [sku, el] of existing) {
+      if (!wanted.has(sku)) el.remove();
+    }
+    let index = 0;
+    for (const p of list) {
+      const k = allocKey(c.id, p.s);
+      const sig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", ticks[k] ? ticks[k].ms : 0]);
+      let card = existing.get(p.s);
+      if (!card || card.dataset.sig !== sig) {
+        // Ignore timestamp-only changes from server confirmation when the value is the same.
+        const valueSig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : ""]);
+        if (card && card.dataset.valueSig === valueSig && document.activeElement && card.contains(document.activeElement) && document.activeElement.classList.contains("step-in")) {
+          card.dataset.sig = sig;
+        } else {
+          const fresh = productCard(c, p);
+          fresh.dataset.sig = sig;
+          fresh.dataset.valueSig = valueSig;
+          if (card && document.activeElement && card.contains(document.activeElement) && document.activeElement.classList.contains("step-in")) {
+            card = patchFocusedCard(card, fresh);
+          } else if (card) {
+            card.replaceWith(fresh);
+            card = fresh;
+          } else {
+            card = fresh;
+          }
+        }
+      }
+      const at = wrap.children[index];
+      if (at !== card) wrap.insertBefore(card, at || null);
+      index++;
+    }
+    updateAllocStatuses();
+  }
+
+  // Update a card without removing the input the user is typing in.
+  function patchFocusedCard(card, fresh) {
+    const active = document.activeElement;
+    const sel = active.dataset.in === "u3" ? ".prow-u3" : ".prow-sh";
+    const keep = card.querySelector(sel);
+    const target = fresh.querySelector(sel);
+    if (!keep || !target) {
+      card.replaceWith(fresh);
+      return fresh;
+    }
+    while (keep.previousSibling) keep.previousSibling.remove();
+    while (keep.nextSibling) keep.nextSibling.remove();
+    const nodes = [...fresh.childNodes];
+    const idx = nodes.indexOf(target);
+    for (let i = 0; i < idx; i++) card.insertBefore(nodes[i], keep);
+    for (let i = idx + 1; i < nodes.length; i++) card.appendChild(nodes[i]);
+    keep.querySelector(".prow-head").replaceWith(target.querySelector(".prow-head"));
+    card.className = fresh.className;
+    card.dataset.sig = fresh.dataset.sig;
+    card.dataset.valueSig = fresh.dataset.valueSig;
+    return card;
+  }
+
+  function productState() {
+    const a = [];
+    const prefix = "ALLOC|" + cid + "|";
+    for (const k of Object.keys(ticks)) {
+      if (k.startsWith(prefix)) a.push([k, ticks[k].who, ticks[k].ms]);
+    }
+    return JSON.stringify(a);
   }
 
   function renderProductSummary(c) {
@@ -424,55 +523,192 @@
       <div class="tot-strip">
         <div class="tot tot-all"><span>Total</span><b>${tot}</b></div>
         <div class="tot tot-u3"><span>Unit 3</span><b>${u}</b></div>
-        <div class="tot tot-sh"><span>Shelf</span><b>${sh}</b></div>
+        <div class="tot tot-sh"><span>Refill</span><b>${sh}</b></div>
         <div class="tot tot-pl"><span>Pallet</span><b>${pl}</b></div>
       </div>
       <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes</div>`;
   }
 
-  function setAlloc(p, u, target, reset) {
-    if (!ensureWho()) { render(); return; }
-    const k = allocKey(cid, p.s);
-    u = clampInt(u, 0, p.tot);
-    target = clampInt(target, 0, p.tot);
-    const entry = reset
-      ? { who: "", at: "", ms: 0, off: true }
-      : { who: `A1~${u}~${target}~${who}`, at: slNow(), ms: Date.now() };
-    if (reset) delete ticks[k]; else ticks[k] = entry;
-    allocPending.set(k, entry);
-    saveLocalTicks();
-    render();
-    clearTimeout(allocTimers.get(k));
-    allocTimers.set(k, setTimeout(() => saveAlloc(k, p), 500));
+  const LS_ALLOC_PENDING = "ukload_alloc_pending_v2";
+  const ALLOC_HOLD_MS = 30000;
+  const allocLocal = new Map();
+  let allocRev = 0;
+  let allocWorker = false;
+  let allocWorkerTimer = null;
+
+  function allocProtected(k) {
+    const s = allocLocal.get(k);
+    return !!s && (s.status !== "saved" || Date.now() - s.editedAt < ALLOC_HOLD_MS);
   }
 
-  async function saveAlloc(k, p) {
-    allocTimers.delete(k);
-    const entry = allocPending.get(k);
-    if (!entry) return;
-    if (!syncUrl) { allocPending.delete(k); return; }
-    const parsed = parseAlloc(entry);
+  function persistPendingAlloc() {
+    const out = {};
+    for (const [k, s] of allocLocal) {
+      if (s.status !== "saved") out[k] = { entry: s.entry, sku: s.sku, cId: s.cId, editedAt: s.editedAt };
+    }
+    lsSet(LS_ALLOC_PENDING, JSON.stringify(out));
+  }
+
+  function restorePendingAlloc() {
     try {
-      setSyncBadge("live", "Saving...");
-      const res = await fetch(syncUrl, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ items: [{
-          key: k, container: cid, pallet: "PRODUCT", sku: p.s, dims: "", carton: 0,
-          ticked: !entry.off, who: entry.off ? who : entry.who
-        }] })
-      });
+      const saved = JSON.parse(lsGet(LS_ALLOC_PENDING, "{}"));
+      for (const [k, v] of Object.entries(saved || {})) {
+        if (!v || !v.entry || !isAllocKey(k)) continue;
+        allocLocal.set(k, { ...v, rev: ++allocRev, status: "saving", due: Date.now() + 300 });
+        if (v.entry.off) delete ticks[k]; else ticks[k] = v.entry;
+      }
+    } catch {}
+    queueAllocSave();
+  }
+
+  function allocStatusHtml(k) {
+    const s = allocLocal.get(k);
+    if (s && s.status === "error") {
+      return `<button type="button" class="save-status save-error" data-act="retry">Not saved – retry</button>`;
+    }
+    if (s && s.status === "saving") return `<span class="save-status save-saving" role="status">Saving…</span>`;
+    if (s && s.status === "saved") return `<span class="save-status save-ok" role="status">Saved ✓</span>`;
+    if (parseAlloc(ticks[k])) return `<span class="save-status save-ok">Saved ✓</span>`;
+    return "";
+  }
+
+  function updateAllocStatuses() {
+    for (const card of document.querySelectorAll(".pcard")) {
+      const holder = card.querySelector(".save-holder");
+      if (!holder) continue;
+      const html = allocStatusHtml(allocKey(cid, card.dataset.sku));
+      if (holder.innerHTML !== html) holder.innerHTML = html;
+    }
+  }
+
+  function setAlloc(p, u, target, reset, cId = cid) {
+    if (!ensureWho()) { render(); return; }
+    const k = allocKey(cId, p.s);
+    u = clampInt(u, 0, p.tot);
+    const encoded = target === null ? "auto" : String(clampInt(target, 0, p.tot - u));
+    const now = Date.now();
+    const entry = reset
+      ? { who: who, at: "", ms: now, off: true }
+      : { who: `A2~${u}~${encoded}~${who}`, at: slNow(), ms: now };
+    if (reset) delete ticks[k]; else ticks[k] = entry;
+    allocLocal.set(k, {
+      entry, sku: p.s, cId, rev: ++allocRev, editedAt: now,
+      status: "saving", due: now + 700, confirmedAt: 0
+    });
+    saveLocalTicks();
+    persistPendingAlloc();
+    render();
+    queueAllocSave();
+  }
+
+  function queueAllocSave() {
+    clearTimeout(allocWorkerTimer);
+    allocWorkerTimer = null;
+    if (allocWorker) return;
+    let soon = Infinity;
+    for (const s of allocLocal.values()) {
+      if (s.status !== "saved") soon = Math.min(soon, s.due);
+    }
+    if (soon !== Infinity) {
+      allocWorkerTimer = setTimeout(runAllocSave, Math.max(0, soon - Date.now()));
+    }
+  }
+
+  async function allocFetch(url, options = {}) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(url, { ...options, signal: ctl.signal });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
-      if (!data || !data.ok) throw new Error("Save failed");
-      if (allocPending.get(k) === entry) allocPending.delete(k);
-      lastSyncStr = slNow().slice(-5);
-      setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
-    } catch (err) {
-      setSyncBadge("err", "Save failed (retry)");
-      allocTimers.set(k, setTimeout(() => saveAlloc(k, p), 5000));
+      if (!data || !data.ok) throw new Error("Server did not confirm the save");
+      return data;
+    } finally {
+      clearTimeout(timer);
     }
-    void parsed;
+  }
+
+  function allocMatches(entry, remote) {
+    if (entry.off) return !remote;
+    return !!remote && String(remote.who) === String(entry.who);
+  }
+
+  // One write at a time, so an older save can never overwrite a newer edit.
+  async function runAllocSave() {
+    allocWorkerTimer = null;
+    if (allocWorker) return;
+    const now = Date.now();
+    const batch = [];
+    for (const [k, s] of allocLocal) {
+      if (s.status !== "saved" && s.due <= now) {
+        batch.push({ k, s, rev: s.rev, entry: s.entry });
+      }
+    }
+    if (!batch.length) { queueAllocSave(); return; }
+    allocWorker = true;
+    try {
+      if (!syncUrl) throw new Error("Shared sync not connected");
+      setSyncBadge("live", "Saving...");
+      await allocFetch(syncUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ items: batch.map(({ k, s, entry }) => ({
+          key: k, container: s.cId, pallet: "PRODUCT", sku: s.sku, dims: "", carton: 0,
+          ticked: !entry.off, who: entry.who
+        })) })
+      });
+      const sep = syncUrl.includes("?") ? "&" : "?";
+      const check = await allocFetch(`${syncUrl}${sep}_=${Date.now()}`, { cache: "no-store" });
+      const remote = check.ticks || {};
+      let failed = false;
+      for (const b of batch) {
+        const s = allocLocal.get(b.k);
+        if (s !== b.s || s.rev !== b.rev) continue; // a newer edit is waiting
+        if (allocMatches(b.entry, remote[b.k])) {
+          s.status = "saved";
+          s.confirmedAt = Date.now();
+          if (!b.entry.off) ticks[b.k] = remote[b.k];
+        } else {
+          failed = true;
+          s.status = "error";
+          s.due = Date.now() + 10000;
+        }
+      }
+      lastSyncStr = slNow().slice(-5);
+      if (failed) setSyncBadge("err", "Not saved – retry");
+      else setSyncBadge("live", `Live ✓ ${lastSyncStr}`);
+    } catch (err) {
+      for (const b of batch) {
+        const s = allocLocal.get(b.k);
+        if (s === b.s && s.rev === b.rev) {
+          s.status = "error";
+          s.due = Date.now() + 10000;
+        }
+      }
+      setSyncBadge("err", "Not saved – retry");
+    } finally {
+      allocWorker = false;
+      saveLocalTicks();
+      persistPendingAlloc();
+      updateAllocStatuses();
+      queueAllocSave();
+    }
+  }
+
+  function changeUnit(p, value) {
+    const a = productAlloc(cid, p);
+    const u = clampInt(value, 0, p.tot);
+    if (u === a.u) return;
+    // All remaining boxes go to Refill unless the user explicitly chose a Refill count.
+    const target = a.explicit ? Math.min(a.shelf, p.tot - u) : null;
+    setAlloc(p, u, target, false);
+  }
+
+  function changeRefill(p, value) {
+    const a = productAlloc(cid, p);
+    const n = clampInt(value, 0, a.bal);
+    if (n === a.shelf && a.saved) return;
+    setAlloc(p, a.u, n, false);
   }
 
   function onProductAction(e) {
@@ -484,25 +720,49 @@
     if (!p) return;
     const a = productAlloc(c.id, p);
     const act = btn.dataset.act;
-    if (act === "u3+") setAlloc(p, a.u + 1, a.target);
-    else if (act === "u3-") setAlloc(p, a.u - 1, a.target);
-    else if (act === "all") setAlloc(p, p.tot, a.target);
-    else if (act === "sh+") setAlloc(p, a.u, a.shelf + 1);
-    else if (act === "sh-") setAlloc(p, a.u, a.shelf - 1);
-    else if (act === "reset") setAlloc(p, p.u3, p.sh, true);
+    if (act === "u3+") changeUnit(p, a.u + 1);
+    else if (act === "u3-") changeUnit(p, a.u - 1);
+    else if (act === "all") changeUnit(p, p.tot);
+    else if (act === "sh+") changeRefill(p, a.shelf + 1);
+    else if (act === "sh-") changeRefill(p, a.shelf - 1);
+    else if (act === "reset") setAlloc(p, p.u3, null, true);
+    else if (act === "retry") {
+      const s = allocLocal.get(allocKey(c.id, p.s));
+      if (s && s.status !== "saved") {
+        s.status = "saving";
+        s.due = Date.now();
+        updateAllocStatuses();
+        queueAllocSave();
+      }
+    }
   }
 
   function onProductInput(e) {
     const inp = e.target.closest("input[data-in]");
-    if (!inp) return;
+    if (!inp || !inp.isConnected) return;
     const card = inp.closest(".pcard");
     const c = getContainer();
     const p = (c.products || []).find((x) => x.s === card.dataset.sku);
     if (!p) return;
-    const a = productAlloc(c.id, p);
-    if (inp.dataset.in === "u3") setAlloc(p, inp.value, a.target);
-    else setAlloc(p, a.u, inp.value);
+    const raw = String(inp.value).trim();
+    const n = Number(raw);
+    if (raw !== "" && Number.isFinite(n)) {
+      const field = inp.dataset.in;
+      if (e.type === "input") {
+        // Let the user type multiple digits; out-of-range values are clamped when finished.
+        const a = productAlloc(c.id, p);
+        const max = field === "u3" ? p.tot : a.bal;
+        if (n < 0 || n > max) return;
+      }
+      if (inp.dataset.in === "u3") changeUnit(p, n);
+      else changeRefill(p, n);
+    }
+    if (e.type === "change" && inp.isConnected) {
+      const a = productAlloc(c.id, p);
+      inp.value = String(inp.dataset.in === "u3" ? a.u : a.shelf);
+    }
   }
+
 
   function editingProduct() {
     const el = document.activeElement;
@@ -599,14 +859,14 @@
     placeControls();
 
     const root = $("content");
+    if (view === "products") {
+      renderProducts(c, root);
+      return;
+    }
     root.innerHTML = "";
 
     if (view === "final") {
       renderFinal(c, root);
-      return;
-    }
-    if (view === "products") {
-      renderProducts(c, root);
       return;
     }
 
@@ -870,6 +1130,7 @@
     $("loadScreen").classList.add("hidden");
     $("app").classList.remove("hidden");
 
+    restorePendingAlloc();
     if (syncUrl) {
       setSyncBadge("live", "Connecting...");
       pollRemote();
@@ -888,7 +1149,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1011", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1146", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -901,7 +1162,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1011";
+  const PAGE_VERSION = "20261230-1146";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
@@ -910,7 +1171,8 @@
       const res = await fetch("./version.json?_=" + Date.now(), { cache: "no-store" });
       if (!res.ok) return;
       const info = await res.json();
-      if (info.version && info.version !== PAGE_VERSION) {
+      const unsaved = [...allocLocal.values()].some((s) => s.status !== "saved");
+      if (info.version && info.version !== PAGE_VERSION && !unsaved && !editingProduct()) {
         const guard = "ukload_reload_" + info.version;
         try {
           if (sessionStorage.getItem(guard)) return;
@@ -951,7 +1213,21 @@
     render();
   });
   $("content").addEventListener("click", onProductAction);
+  $("content").addEventListener("input", onProductInput);
   $("content").addEventListener("change", onProductInput);
+  $("content").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("input[data-in]")) e.target.blur();
+  });
+  window.addEventListener("online", () => {
+    for (const s of allocLocal.values()) if (s.status === "error") s.due = Date.now();
+    queueAllocSave();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      for (const s of allocLocal.values()) if (s.status === "saving") s.due = Date.now();
+      queueAllocSave();
+    }
+  });
   window.addEventListener("resize", placeControls);
 
   $("f2Seg").addEventListener("click", (e) => {
