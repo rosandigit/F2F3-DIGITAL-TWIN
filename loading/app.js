@@ -165,6 +165,8 @@
       setSyncBadge("err", "Sync error (retry)");
     } finally {
       polling = false;
+      // If the user switched containers during this request, load the new one now.
+      if (cid !== requested) setTimeout(pollRemote, 0);
     }
   }
 
@@ -1763,7 +1765,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1149", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261230-1153", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -1776,7 +1778,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1149";
+  const PAGE_VERSION = "20261230-1153";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
