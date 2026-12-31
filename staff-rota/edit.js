@@ -3,7 +3,7 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=nosundayfba1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=nofridayreturn1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -313,7 +313,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=nosundayfba1");
+  const { parseCsv } = await import("./parser.js?v=nofridayreturn1");
   return parseCsv(await response.text());
 }
 

@@ -28,18 +28,18 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=nosundayfba1";
+} from "./parser.js?v=nofridayreturn1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=nosundayfba1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=nofridayreturn1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=nosundayfba1";
+import { rangeFromTab } from "./parser.js?v=nofridayreturn1";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=nosundayfba1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=nofridayreturn1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=nosundayfba1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=nosundayfba1";
+} from "./offleave.js?v=nofridayreturn1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=nofridayreturn1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };

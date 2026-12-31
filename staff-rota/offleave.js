@@ -3,7 +3,7 @@
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=nosundayfba1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=nofridayreturn1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];

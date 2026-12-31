@@ -527,7 +527,14 @@ function hasTaskNamed(personName, week, dayKey, lineTest, gridTest, siteOnly = "
   return false;
 }
 
+// Return parcel is not scheduled on Fridays, from Jan 2027.
+export function noFridayReturnParcel(iso) {
+  if (!iso || iso < "2027-01-01") return false;
+  return new Date(iso + "T00:00:00Z").getUTCDay() === 5;
+}
+
 function hasReturnParcel(personName, week, dayKey) {
+  if (noFridayReturnParcel(dayIso(week, dayKey))) return false;
   return hasTaskNamed(personName, week, dayKey, (t) => /return\s*parcel/i.test(t), (t) => /return\s*parcel/i.test(t));
 }
 
@@ -1210,10 +1217,12 @@ function withMinusDoubtCount(rows) {
 export function dayTimeline(personName, week, dayKey) {
   const rows = baseDayTimeline(personName, week, dayKey);
   const result = hasMinusDoubtCount(personName, week, dayKey) ? withMinusDoubtCount(rows) : rows;
+  if (noFridayReturnParcel(dayIso(week, dayKey))) return result.filter((row) => !/return\s*parcels?/i.test(String(row.label || "")));
   return noSundayFba(dayIso(week, dayKey)) ? result.filter((row) => !/\bFBA\b/i.test(String(row.label || ""))) : result;
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {
+  if (noFridayReturnParcel(dayIso(week, dayKey))) lines = (lines || []).filter((line) => !/return\s*parcels?/i.test(line));
   if (noSundayFba(dayIso(week, dayKey))) lines = (lines || []).map(withoutFbaLine).filter(Boolean);
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const half = isHalfDay(dayIso(week, dayKey));
@@ -1395,6 +1404,23 @@ export function parseWeek(rows, tabName) {
         lines.push("U3 Others");
       }
       if (JSON.stringify(lines) !== JSON.stringify(old)) person.days[idx] = cellDay(day, lines.join("\n"));
+    });
+  }
+
+  for (const s of sites) {
+    for (const task of s.tasks) {
+      if (!/return\s*parcels?/i.test(task.task)) continue;
+      task.days.forEach((day, idx) => {
+        if (noFridayReturnParcel(day.iso) && !day.holiday && day.raw) task.days[idx] = cellDay(day, "");
+      });
+    }
+  }
+  for (const person of people) {
+    person.days.forEach((day, idx) => {
+      if (!noFridayReturnParcel(day.iso) || day.holiday) return;
+      const old = day.lines || [];
+      const lines = old.filter((line) => !/return\s*parcels?/i.test(line));
+      if (lines.length !== old.length) person.days[idx] = cellDay(day, lines.join("\n"));
     });
   }
 
