@@ -113,7 +113,15 @@
   function setSyncBadge(state, text) {
     const b = $("syncBadge");
     b.className = "badge " + (state === "live" ? "live" : state === "err" ? "err" : "warn");
-    b.textContent = text;
+    b.title = text;
+    const short = text.startsWith("Live ✓") ? "Live ✓" : text === "Connecting..." ? "…" : text;
+    if (short !== text) {
+      b.innerHTML = `<span class="sync-full">${esc(text)}</span><span class="sync-short">${esc(short)}</span>`;
+      b.setAttribute("aria-label", text);
+    } else {
+      b.textContent = text;
+      b.removeAttribute("aria-label");
+    }
     $("syncBanner").classList.toggle("hidden", !!syncUrl);
   }
 
@@ -1885,12 +1893,27 @@
     const bar = $("summaryBar");
     if (view === "products") {
       if (controls.nextElementSibling !== bar) bar.parentNode.insertBefore(controls, bar);
-      controls.classList.add("stuck");
     } else {
       if (bar.nextElementSibling !== controls) bar.parentNode.insertBefore(controls, bar.nextElementSibling);
-      controls.classList.remove("stuck");
     }
-    controls.style.top = $("topbar").offsetHeight + "px";
+    controls.classList.remove("stuck");
+    controls.style.removeProperty("top");
+  }
+
+  function updateFilterToggle() {
+    const open = !$("filterPanel").classList.contains("hidden");
+    const active = [];
+    if (view === "products" && prodFilter !== "all") {
+      active.push({ u3: "Has Unit 3", bal: "Has balance", voice: "Has voice note" }[prodFilter] || "Filter");
+    }
+    if (view === "f2" && f2Type !== "all") {
+      active.push({ refill: "Shelf refill", euro: "Euro refill", uk: "UK pallet" }[f2Type] || "Filter");
+    }
+    if (view !== "final" && query.trim()) active.push('"' + query.trim() + '"');
+    if (view !== "products" && view !== "final" && palFilter !== "ALL") active.push(palFilter);
+    $("filterToggle").textContent = "🔍 Filter / Search" + (active.length ? " · " + active.join(" · ") : "") + (open ? "  ▴" : "  ▾");
+    $("filterToggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("filterToggle").classList.toggle("has-filter", active.length > 0);
   }
 
   function renderSummary(c) {
@@ -1937,6 +1960,7 @@
       btn.classList.toggle("active", btn.dataset.p === prodFilter);
     }
     $("filterRow").classList.toggle("hidden", view === "final");
+    document.querySelector(".controls").classList.toggle("hidden", view === "final");
 
     for (const btn of $("viewSeg").querySelectorAll("button")) {
       btn.classList.toggle("active", btn.dataset.v === view);
@@ -1963,11 +1987,17 @@
   function render() {
     if (!DATA) return;
     const c = getContainer();
-    $("whoBtn").textContent = who ? `${who} · Switch name` : "Choose your name";
+    const whoBtn = $("whoBtn");
+    whoBtn.innerHTML = who
+      ? `<span class="who-name">${esc(who)}</span><span class="who-switch"> · Switch name</span><span class="who-switch-short"> ⇄</span>`
+      : `<span class="who-name">Choose your name</span>`;
+    whoBtn.title = who ? `${who} · Switch name` : "Choose your name";
+    whoBtn.setAttribute("aria-label", who ? `${who} · Switch name` : "Choose your name");
     if (view === "products") renderProductSummary(c);
     else renderSummary(c);
     renderControls(c);
     placeControls();
+    updateFilterToggle();
 
     const root = $("content");
     if (view === "products") {
@@ -2276,7 +2306,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261231-0858", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261231-1420", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2289,7 +2319,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261231-0858";
+  const PAGE_VERSION = "20261231-1420";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
@@ -2332,6 +2362,11 @@
     view = b.dataset.v;
     palFilter = "ALL";
     render();
+  });
+
+  $("filterToggle").addEventListener("click", () => {
+    $("filterPanel").classList.toggle("hidden");
+    updateFilterToggle();
   });
 
   $("prodSeg").addEventListener("click", (e) => {

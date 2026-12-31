@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>UK Containers — Unit 3 &amp; F2F3 Pallet Loading</title>
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=20261231-0858-0953">
+  <link rel="stylesheet" href="./styles.css?v=20261231-1420-0953">
 </head>
 <body>
   <div id="loadScreen" class="overlay hidden">
@@ -66,13 +66,19 @@
     <header class="topbar" id="topbar">
       <div class="topbar-inner">
         <div class="brand">
-          <span>UK Pallet Loading</span>
+          <span class="brand-title">UK Pallet Loading</span>
           <select id="containerSel" class="sel" aria-label="Select container"></select>
         </div>
+        <div id="viewSeg" class="seg">
+            <button data-v="products" class="active" type="button">Products</button>
+            <button data-v="u3" type="button">Unit 3 van</button>
+            <button data-v="f2" type="button">F2F3 pallets</button>
+            <button data-v="final" type="button">Final list</button>
+          </div>
         <button id="whoBtn" class="btn primary who-btn" type="button" title="Switch name">Choose name</button>
-        <div class="row" style="flex-wrap:wrap">
+        <div class="row topbar-sync">
           <button id="syncBadge" class="badge warn" type="button">Local only</button>
-          <button id="refreshBtn" class="btn small" type="button">Refresh</button>
+          <button id="refreshBtn" class="btn small" type="button" aria-label="Refresh" title="Refresh"><span class="refresh-full">Refresh</span><span class="refresh-short" aria-hidden="true">↻</span></button>
         </div>
       </div>
     </header>
@@ -91,20 +97,14 @@
       <section id="summaryBar" class="summary-bar"></section>
 
       <section class="controls">
-        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
-          <div id="viewSeg" class="seg">
-            <button data-v="products" class="active" type="button">Products</button>
-            <button data-v="u3" type="button">Unit 3 van</button>
-            <button data-v="f2" type="button">F2F3 pallets</button>
-            <button data-v="final" type="button">Final list</button>
-          </div>
+        <button id="filterToggle" class="filter-toggle" type="button" aria-expanded="false" aria-controls="filterPanel">🔍 Filter / Search</button>
+        <div id="filterPanel" class="filter-panel hidden">
           <div id="f2Seg" class="seg hidden">
             <button data-t="all" class="active" type="button">All F2F3</button>
             <button data-t="refill" type="button">Shelf refill</button>
             <button data-t="euro" type="button">Euro refill</button>
             <button data-t="uk" type="button">UK pallet</button>
           </div>
-        </div>
         <div id="prodSeg" class="seg prod-seg hidden">
           <button data-p="all" class="active" type="button">All</button>
           <button data-p="u3" type="button">Has Unit 3</button>
@@ -115,14 +115,15 @@
           <input id="searchInput" type="search" placeholder="Search SKU, product, location, pallet, supplier...">
           <select id="palletSel" aria-label="Filter by pallet"></select>
         </div>
+        </div>
       </section>
 
       <div id="content"></div>
     </main>
   </div>
 
-  <script src="./config.js?v=20261231-0858-0953"></script>
-  <script src="./app.js?v=20261231-0858-0953"></script>
-  <span id="pageVersion" style="display:block;text-align:center;padding:12px;font-size:11px;color:#64748b">Version 20261231-0858</span>
+  <script src="./config.js?v=20261231-1420-0953"></script>
+  <script src="./app.js?v=20261231-1420-0953"></script>
+  <span id="pageVersion" style="display:block;text-align:center;padding:12px;font-size:11px;color:#64748b">Version 20261231-1420</span>
 </body>
 </html>
