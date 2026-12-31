@@ -1007,6 +1007,7 @@
     if (a.pal <= 0) return '<div class="prow-none">Nothing left for pallet</div>';
     const rows = split.map((x, i) => {
       const type = x.kind ? `<span class="pill-type pill-${esc(x.kind)}">${esc(PAL_KIND[x.kind] || x.kind)}</span>` : "";
+      const palSug = palletSuggestHtml(c.id, x.id, x.kind);
       return `<div class="pal-edit-row">
         <label class="pal-id-label">Pallet no. ${type}
           <input type="text" class="step-in pal-id-input" data-pal="id" data-index="${i}"
@@ -1021,9 +1022,10 @@
                  data-pal="n" data-index="${i}" value="${x.n}" min="0" max="${a.pal}" aria-label="Boxes on pallet ${i + 1}">`}
         </label>
         ${split.length > 1 ? `<button type="button" class="pal-remove" data-act="pal-remove" data-index="${i}" aria-label="Remove pallet ${i + 1}">×</button>` : ""}
+        ${palSug}
       </div>`;
     }).join("");
-    return rows + palletEditNote(p, a) + palletSuggestHtml() +
+    return rows + palletEditNote(p, a) +
       `<button type="button" class="pal-add" data-act="pal-add" ${a.pal < 2 ? "disabled" : ""}>+ Add pallet</button>`;
   }
 
@@ -1192,8 +1194,24 @@
     </div>`;
   }
 
-  function palletSuggestHtml() {
-    return `<div class="pallet-suggest">Suggested pallet location: none found. LEDSone has no empty pallet/bulk position recorded. Suggestion only, not set in LEDSone.</div>`;
+  function palletSuggestText(cid, palId, kind) {
+    if (kind === "u3") return "";
+    const sug = DATA.palletSuggest && DATA.palletSuggest[cid] && DATA.palletSuggest[cid][palId];
+    if (!sug) return "";
+    if (sug.loc) {
+      const hand = sug.hand ? ", Mano hand position" : "";
+      const near = sug.near ? ` · near shelf ${esc(sug.near)}` : "";
+      return `Suggested pallet location: ${esc(sug.loc)} (empty${hand})${near}. Euro position, clearance ${Math.round(sug.clear)} cm. Suggestion only, not set in LEDSone.`;
+    }
+    if (sug.status === "no position: UK size") {
+      return `Suggested pallet location: none. This ${esc(sug.size)} cm pallet does not fit the twin's Euro pallet positions (120 × 80 cm). Suggestion only, not set in LEDSone.`;
+    }
+    return `Suggested pallet location: none. Not enough empty Euro pallet positions that fit this height. Suggestion only, not set in LEDSone.`;
+  }
+
+  function palletSuggestHtml(cid, palId, kind) {
+    const text = palletSuggestText(cid, palId, kind);
+    return text ? `<div class="pallet-suggest">${text}</div>` : "";
   }
 
   function shelfStockHtml(p) {
@@ -1878,7 +1896,7 @@
             <span class="pill-type pill-${pal.kind}">${KIND_LABEL[pal.kind]}</span>
             <span style="font-weight:600;color:var(--muted);font-size:13px">${esc(pal.sup)}</span>
           </div>
-          ${pal.kind !== "u3" ? `<div class="pallet-suggest">Suggested pallet location: none found in LEDSone (no empty pallet/bulk position recorded).</div>` : ""}
+          ${palletSuggestHtml(c.id, pal.id, pal.kind)}
           <div class="pallet-meta">
             <b>${done} / ${pal.boxes}</b> cartons ticked · ${pal.pcs.toLocaleString()} pcs ·
             Final height <b>${pal.h.toFixed(2)} m</b> incl. pallet · ${pal.kg.toFixed(1)} kg · ${esc(pal.size)} mm ·
@@ -2026,7 +2044,7 @@
       det.dataset.finalKey = c.id + "|" + p.id;
       det.innerHTML = `
         <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h.toFixed(2)} m · ${esc(p.sup)})</summary>
-        ${p.kind !== "u3" ? `<div class="pallet-suggest">Suggested pallet location: none found in LEDSone (no empty pallet/bulk position recorded).</div>` : ""}
+        ${palletSuggestHtml(c.id, p.id, p.kind)}
         <div class="tbl-wrap">
           <table class="final-table">
             <thead>
@@ -2126,7 +2144,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261231-0846", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261231-0855", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2139,7 +2157,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261231-0846";
+  const PAGE_VERSION = "20261231-0855";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
