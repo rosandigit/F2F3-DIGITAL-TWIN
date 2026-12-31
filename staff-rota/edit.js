@@ -3,7 +3,7 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=addtask2";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=nosundayfba1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -144,7 +144,8 @@ function personTasksOnDay(week, personName, dayKey) {
     const day = person.days.find((item) => item.key === dayKey);
     for (const line of day?.lines || []) {
       if (/^(off|leave|holiday)/i.test(line.trim())) continue;
-      result.push({ line, sites: lineSites(line) });
+      const shown = noSundayFba(dayIso(week, dayKey)) ? withoutFbaLine(line) : line;
+      if (shown) result.push({ line: shown, sites: lineSites(shown) });
     }
     return { person, day, tasks: result };
   }
@@ -162,11 +163,13 @@ function personTasksOnDay(week, personName, dayKey) {
 export function editWarnings(week, siteId, taskName, dayKey, chosen) {
   const warnings = [];
   const task = taskOf(week, siteId, taskName);
+  const sundayFba = noSundayFba(dayIso(week, dayKey)) && /\bfba\b/i.test(String(taskName || "")) && !/others/i.test(String(taskName || ""));
   const before = cellOf(task, dayKey)?.names || [];
   const added = chosen.filter((name) => !before.some((b) => norm(b) === norm(name)));
   const siteLabel = siteId === "u3" ? "Unit 3" : "F2&F3";
   for (const name of added) {
     const { person, day, tasks } = personTasksOnDay(week, name, dayKey);
+    if (sundayFba) warnings.push(name + ": FBA is not done on Sundays.");
     if (person) {
       const offKeys = dayOffInfo(person.dayOff).keys;
       const kind = day ? personDayKind(day, week, offKeys) : (offKeys.has(dayKey) ? "off" : "empty");
@@ -310,7 +313,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=addtask2");
+  const { parseCsv } = await import("./parser.js?v=nosundayfba1");
   return parseCsv(await response.text());
 }
 

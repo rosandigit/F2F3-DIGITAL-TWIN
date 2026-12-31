@@ -24,22 +24,22 @@ import {
   weekDays,
   weekHeading,
   wholeDayHoliday,
-  dayIso,
+  dayIso, noSundayFba,
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=addtask2";
+} from "./parser.js?v=nosundayfba1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=addtask2";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=nosundayfba1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=addtask2";
+import { rangeFromTab } from "./parser.js?v=nosundayfba1";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=addtask2";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=nosundayfba1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=addtask2";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=addtask2";
+} from "./offleave.js?v=nosundayfba1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=nosundayfba1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -904,11 +904,11 @@ function siteBlock(site, key, week) {
     const day = task.days.find((item) => item.key === key);
     if (!day || !day.raw || day.holiday) continue;
     if (day.leave && !day.names.length) {
-      rows.push(`<li><p class="task">${esc(task.task)}</p><p class="who">Leave</p></li>`);
+      rows.push(`<li><p class="task">${esc(noSundayFba(dayIso(week, key)) && /others/i.test(task.task) && /fba/i.test(task.task) ? 'Others' : task.task)}</p><p class="who">Leave</p></li>`);
       continue;
     }
     if (day.off || !day.names.length) continue;
-    rows.push(`<li><p class="task">${esc(task.task)}</p><p class="who">${day.names.map((name) => esc(name)).join(", ")}</p></li>`);
+    rows.push(`<li><p class="task">${esc(noSundayFba(dayIso(week, key)) && /others/i.test(task.task) && /fba/i.test(task.task) ? 'Others' : task.task)}</p><p class="who">${day.names.map((name) => esc(name)).join(", ")}</p></li>`);
   }
   const body = rows.length ? `<ul class="grid-list">${rows.join("")}</ul>` : `<p class="state">No task</p>`;
   const iso = dayIso(week, key);

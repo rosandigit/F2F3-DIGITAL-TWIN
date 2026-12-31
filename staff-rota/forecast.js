@@ -737,25 +737,25 @@ export const TASK_FORECAST = {
   "2026-12-29": { others: 553, fba: 67, carry: "Others includes orders from Fri 25 Dec, Sat 26 Dec, Sun 27 Dec and Mon 28 Dec." },
   "2026-12-30": { others: 105, fba: 60 },
   "2026-12-31": { others: 93, fba: 50 },
-  "2027-01-03": { others: 125.5, fba: 70, carry: "Others includes orders from Fri 1 Jan and Sat 2 Jan." },
+  "2027-01-03": { others: 125.5, fba: 0, carry: "Others includes orders from Fri 1 Jan and Sat 2 Jan." },
   "2027-01-04": { others: 325, fba: 57 },
   "2027-01-05": { others: 102.5, fba: 67 },
   "2027-01-06": { others: 105, fba: 60 },
   "2027-01-07": { others: 93, fba: 50 },
   "2027-01-08": { others: 125.5, fba: 82.5 },
-  "2027-01-10": { others: 0, fba: 70 },
+  "2027-01-10": { others: 0, fba: 0 },
   "2027-01-11": { others: 325, fba: 57 },
   "2027-01-12": { others: 102.5, fba: 67 },
   "2027-01-13": { others: 105, fba: 60 },
   "2027-01-14": { others: 93, fba: 50 },
   "2027-01-15": { others: 125.5, fba: 82.5 },
-  "2027-01-17": { others: 0, fba: 70 },
+  "2027-01-17": { others: 0, fba: 0 },
   "2027-01-18": { others: 325, fba: 57 },
   "2027-01-19": { others: 102.5, fba: 67 },
   "2027-01-20": { others: 105, fba: 60 },
   "2027-01-21": { others: 93, fba: 50 },
   "2027-01-22": { others: 125.5, fba: 82.5 },
-  "2027-01-24": { others: 0, fba: 70 },
+  "2027-01-24": { others: 0, fba: 0 },
 };
 
 const TASK_FORECAST_CLOSED = {
@@ -771,6 +771,16 @@ export function taskForecastHtml(iso, siteId) {
   if (siteId !== "u3" && siteId !== "f2") return "";
   const closed = TASK_FORECAST_CLOSED[iso];
   const day = TASK_FORECAST[iso];
+  const sundayNoFba = Boolean(iso && iso >= "2027-01-03" && new Date(iso + "T00:00:00Z").getUTCDay() === 0);
+  if (sundayNoFba) {
+    if (siteId === "f2" || !day) return "";
+    const carry = day.carry ? '<p class="expect-carry">' + esc(day.carry) + "</p>" : "";
+    return '<article class="expect-card task-forecast" data-task-forecast="u3" data-date="' + esc(iso) + '">'
+      + '<p class="expect-kicker">Expected (forecast)</p>'
+      + "<h4>Unit 3 Others</h4>"
+      + '<p class="expect-parts">Others ' + esc(formatOrders(day.others)) + " orders</p>"
+      + carry + "</article>";
+  }
   if (!closed && !day) return "";
   if (siteId === "f2") {
     return `<article class="expect-card task-forecast" data-task-forecast="f2" data-date="${esc(iso)}">

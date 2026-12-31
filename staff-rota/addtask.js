@@ -3,9 +3,9 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
-import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=addtask2";
-import { canEditRota, editWarnings } from "./edit.js?v=addtask2";
-import { applyOffLeaveToWeek } from "./offleave.js?v=addtask2";
+import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=nosundayfba1";
+import { canEditRota, editWarnings } from "./edit.js?v=nosundayfba1";
+import { applyOffLeaveToWeek } from "./offleave.js?v=nosundayfba1";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const MARK = "\u200B";

@@ -399,6 +399,7 @@ function personBlocks(personName, week, dayKey) {
 
 
 function hasVasuFba(personName, week, dayKey) {
+  if (noSundayFba(dayIso(week, dayKey))) return false;
   if (personName !== "Vasu" || dayKey === "sat" || wholeDayHoliday(week, dayKey)) return false;
   const site = (week?.sites || []).find((item) => item.id === "f2");
   if (!site) return false;
@@ -683,7 +684,8 @@ function splitExistingFba(rows, iso, half) {
 
 function addMissingFbaOthers(rows, personName, week, dayKey) {
   const flags = othersFbaFlags(personName, week, dayKey);
-  if (!flags.fba) return rows;
+  const sunday = noSundayFba(dayIso(week, dayKey));
+  if (!flags.fba && !(sunday && flags.others)) return rows;
   if (!rows.some((r) => r.kind !== "note")) return rows;
   const iso = dayIso(week, dayKey);
   const half = isHalfDay(iso);
@@ -696,7 +698,15 @@ function addMissingFbaOthers(rows, personName, week, dayKey) {
   const dayLines = (((week?.people || []).find((x) => x.name === personName) || {}).days || []).find((d) => d.key === dayKey);
   const lineOthers = Boolean(dayLines && (dayLines.lines || []).some((l) => /others/i.test(l) && !/lamp/i.test(l)));
   const gridOthers = gridHasTask(personName, week, dayKey, "u3", (t) => /others/.test(t) && !/lamp/.test(t) && !/fba/.test(t));
-  const addOthers = (lineOthers || gridOthers) && !hasOthers;
+  const addOthers = (lineOthers || gridOthers || (sunday && flags.others)) && !hasOthers;
+  if (sunday) {
+    // FBA is not done on Sundays; keep only the existing Others work.
+    if (!addOthers || rows.some((r) => /others/i.test(r.label) && !/lamp shade/i.test(r.label))) return rows;
+    return layPieces(rows, [
+      { mins: 15, label: "Pick Others orders (1st round)" },
+      { mins: 20, label: "Pack Others orders" },
+    ], M(10, 15), finish, half).rows;
+  }
   if (addOthers) { pieces.push({ mins: 15, label: "Pick Others orders (1st round)" }); from = M(10, 15); }
   const fc = TASK_FORECAST[iso];
   const n = fc && fc.fba ? fc.fba : 0;
@@ -846,7 +856,7 @@ function othersFbaFlags(personName, week, dayKey) {
   const isOthers = (t) => /others/.test(t) && !/lamp/.test(t);
   const isFba = (t) => /\bfba\b/.test(t);
   const others = gridHasTask(personName, week, dayKey, "u3", isOthers) || personLineHas(personName, week, dayKey, (t) => isOthers(t) && !/f2/.test(t));
-  const fba = gridHasTask(personName, week, dayKey, "u3", isFba) || personLineHas(personName, week, dayKey, (t) => isFba(t) && !/f2/.test(t));
+  const fba = !noSundayFba(dayIso(week, dayKey)) && (gridHasTask(personName, week, dayKey, "u3", isFba) || personLineHas(personName, week, dayKey, (t) => isFba(t) && !/f2/.test(t)));
   return { others, fba };
 }
 
@@ -1199,10 +1209,12 @@ function withMinusDoubtCount(rows) {
 
 export function dayTimeline(personName, week, dayKey) {
   const rows = baseDayTimeline(personName, week, dayKey);
-  return hasMinusDoubtCount(personName, week, dayKey) ? withMinusDoubtCount(rows) : rows;
+  const result = hasMinusDoubtCount(personName, week, dayKey) ? withMinusDoubtCount(rows) : rows;
+  return noSundayFba(dayIso(week, dayKey)) ? result.filter((row) => !/\bFBA\b/i.test(String(row.label || ""))) : result;
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {
+  if (noSundayFba(dayIso(week, dayKey))) lines = (lines || []).map(withoutFbaLine).filter(Boolean);
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const half = isHalfDay(dayIso(week, dayKey));
   const siteIds = [];
@@ -1299,6 +1311,23 @@ function shiftIso(iso, count) {
   return date.toISOString().slice(0, 10);
 }
 
+// FBA is not done on Sundays at either site, from Sun 3 Jan 2027.
+export function noSundayFba(iso) {
+  if (!iso || iso < "2027-01-03") return false;
+  return new Date(iso + "T00:00:00Z").getUTCDay() === 0;
+}
+
+export function withoutFbaLine(line) {
+  const text = String(line || "");
+  if (!/\bfba\b/i.test(text)) return text;
+  const item = taskLine(text);
+  const prefix = text.slice(0, text.length - item.text.length);
+  const parts = item.text.split(/\s*(?:,|\/|&|\+|;|\band\b)\s*/i).map((p) => p.trim()).filter(Boolean);
+  const kept = parts.filter((p) => !/\bfba\b/i.test(p));
+  if (!kept.length) return "";
+  return prefix + kept.join(" / ");
+}
+
 export function parseWeek(rows, tabName) {
   const range = rangeFromTab(tabName);
   const sites = [];
@@ -1345,6 +1374,28 @@ export function parseWeek(rows, tabName) {
       const person = personFromRow(cells, personHeader, range);
       if (person && !people.some((item) => item.name === person.name)) people.push(person);
     }
+  }
+
+  for (const s of sites) {
+    for (const task of s.tasks) {
+      task.days.forEach((day, idx) => {
+        if (!noSundayFba(day.iso) || day.holiday) return;
+        if (/\bfba\b/i.test(task.task) && !/others/i.test(task.task)) task.days[idx] = cellDay(day, "");
+      });
+    }
+  }
+  for (const person of people) {
+    person.days.forEach((day, idx) => {
+      if (!noSundayFba(day.iso) || day.holiday) return;
+      const old = day.lines || [];
+      let lines = old.map(withoutFbaLine).filter(Boolean);
+      // A combined Others/FBA grid cell still means Others on Sunday.
+      const keptOthers = gridHasTask(person.name, { sites }, day.key, "u3", (t) => /others/.test(t) && /fba/.test(t));
+      if (keptOthers && !day.off && !day.leave && !lines.some((l) => /others/i.test(l) && !/f2/i.test(l) && !/lamp/i.test(l))) {
+        lines.push("U3 Others");
+      }
+      if (JSON.stringify(lines) !== JSON.stringify(old)) person.days[idx] = cellDay(day, lines.join("\n"));
+    });
   }
 
   if (!people.length && sites.length) {
