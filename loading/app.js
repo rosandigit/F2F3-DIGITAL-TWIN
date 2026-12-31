@@ -1007,7 +1007,7 @@
     if (a.pal <= 0) return '<div class="prow-none">Nothing left for pallet</div>';
     const rows = split.map((x, i) => {
       const type = x.kind ? `<span class="pill-type pill-${esc(x.kind)}">${esc(PAL_KIND[x.kind] || x.kind)}</span>` : "";
-      const palSug = palletSuggestHtml(c.id, x.id, x.kind);
+      const palSug = a.pal > 0 && Number(x.n) > 0 ? palletSuggestHtml(c.id, String(x.id).trim(), x.kind) : "";
       return `<div class="pal-edit-row">
         <label class="pal-id-label">Pallet no. ${type}
           <input type="text" class="step-in pal-id-input" data-pal="id" data-index="${i}"
@@ -1180,9 +1180,98 @@
     </div>`;
   }
 
-  function shelfSuggestHtml(p) {
-    const sug = DATA.shelfSuggest && DATA.shelfSuggest[p.s];
-    if (!sug || p.loc.length) return "";
+  function suggestionLocKey(loc) {
+    return String(loc || "").split("-").map((part, i) => i === 0 ? part : part.replace(/\d+/g, (m) => String(Number(m)))).join("-");
+  }
+
+  function suggestionDistance(cand, neigh) {
+    const parseLoc = (loc) => {
+      const m = /^(F[23])-A(\d+)(?:-B(\d+))?(?:-L(\d+))?(?:-(\d+))?$/.exec(loc || "");
+      if (!m) return null;
+      return { fl: m[1], a: Number(m[2]), b: m[3] ? Number(m[3]) : null, l: m[4] ? Number(m[4]) : null, n: m[5] ? Number(m[5]) : null };
+    };
+    const a = parseLoc(cand), b = parseLoc(neigh);
+    if (!a || !b) return [50, "elsewhere"];
+    if (a.fl !== b.fl) return [30, "other floor"];
+    if (a.a !== b.a) return [18 + Math.abs(a.a - b.a), "same floor, other aisle"];
+    if (a.b !== b.b) return [8 + Math.abs((a.b || 0) - (b.b || 0)), "same aisle, other bay"];
+    if (a.l !== b.l) {
+      const diff = Math.abs((a.l || 0) - (b.l || 0));
+      return [3 + diff, diff <= 1 ? "same bay, adjacent level" : "same bay, other level"];
+    }
+    const gap = a.n !== null && b.n !== null ? Math.abs(a.n - b.n) : 1;
+    return gap <= 1 ? [0, "same bay and level, next bin"] : [1, "same bay and level"];
+  }
+
+  let shelfCache = { key: null, data: null, map: new Map() };
+  function liveShelfSuggestions() {
+    const active = [];
+    const seen = new Set();
+    const order = { c14: 0, c15: 1, c13: 2 };
+    const containers = [...DATA.containers].sort((x, y) => (order[x.id] ?? 9) - (order[y.id] ?? 9));
+    for (const c of containers) {
+      for (const p of c.products || []) {
+        if (p.loc.length || seen.has(p.s)) continue;
+        const a = productAlloc(c.id, p);
+        if (!a.full && (a.shelf > 0 || a.pal > 0)) {
+          seen.add(p.s);
+          active.push(p.s);
+        }
+      }
+    }
+    const key = active.join("|");
+    if (shelfCache.data === DATA && shelfCache.key === key) return shelfCache.map;
+
+    const map = new Map();
+    const used = new Set();
+    const pending = [];
+    const primary = DATA.shelfSuggest || {};
+    for (const sku of active) {
+      const sug = primary[sku];
+      if (sug && !used.has(suggestionLocKey(sug.bin))) {
+        map.set(sku, sug);
+        used.add(suggestionLocKey(sug.bin));
+      } else pending.push(sku);
+    }
+    for (const sku of pending) {
+      const anchors = (DATA.shelfAnchors && DATA.shelfAnchors[sku]) || [];
+      let best = null;
+      for (const [bin, kind, assigned] of DATA.shelfPool || []) {
+        const k = suggestionLocKey(bin);
+        if (used.has(k) || anchors.some((n) => suggestionLocKey(n[1]) === k)) continue;
+        let near = null, d = 40, where = "no same-type location found";
+        for (const n of anchors) {
+          const [dd, ww] = suggestionDistance(bin, n[1]);
+          if (!near || dd < d) {
+            near = n; d = dd; where = ww;
+          }
+        }
+        const score = d + ({ hole: 0, beside: 1.5, zero: 3 }[kind] || 0);
+        if (!best || score < best.score || (score === best.score && bin < best.bin)) {
+          best = { score, bin, kind, assigned, near, d, where };
+        }
+      }
+      if (best) {
+        used.add(suggestionLocKey(best.bin));
+        map.set(sku, {
+          bin: best.bin, kind: best.kind, assigned: best.assigned,
+          near: best.near ? best.near[0] : "", nearLoc: best.near ? best.near[1] : "",
+          why: best.near ? best.near[2] : "", where: best.where
+        });
+      }
+    }
+    shelfCache = { key, data: DATA, map };
+    return map;
+  }
+
+  function shelfSuggestHtml(p, a) {
+    if (view !== "products" || !a || a.full || (a.shelf <= 0 && a.pal <= 0) || p.loc.length) return "";
+    const sug = liveShelfSuggestions().get(p.s);
+    if (!sug) {
+      return DATA.shelfPool
+        ? `<div class="shelf-suggest">Suggested shelf: none. No unused empty shelf bin is left. Suggestion only, not set in LEDSone.</div>`
+        : "";
+    }
     const near = sug.near
       ? ` · near ${esc(sug.near)} at ${esc(sug.nearLoc)}`
       : "";
@@ -1194,8 +1283,25 @@
     </div>`;
   }
 
+  function plannedPalletHasBoxes(c, pal) {
+    if (!c || !pal || pal.kind === "u3" || pal.boxes <= 0) return false;
+    for (const p of c.products || []) {
+      const a = productAlloc(c.id, p);
+      if (a.full || a.bal <= 0) continue;
+      if (pal.kind === "refill") {
+        if (a.shelf > 0 && pal.lines.some((ln) => ln.s === p.s && ln.c > 0)) return true;
+      } else if (a.pal > 0 && a.pallets.some((x) => String(x.id).trim() === pal.id && x.n > 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function palletSuggestText(cid, palId, kind) {
-    if (kind === "u3") return "";
+    if (kind === "u3" || view === "u3") return "";
+    const c = DATA.containers.find((x) => x.id === cid);
+    const pal = c && c.pallets.find((x) => x.id === palId);
+    if (!plannedPalletHasBoxes(c, pal)) return "";
     const sug = DATA.palletSuggest && DATA.palletSuggest[cid] && DATA.palletSuggest[cid][palId];
     if (!sug) return "";
     if (sug.loc) {
@@ -1252,7 +1358,7 @@
 
     let flow = "";
     if (a.full) {
-      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>${shelfSuggestHtml(p)}`;
+      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>`;
     } else {
       const shelfLoc = p.loc.length ? `<b>${esc(p.loc.join(" / "))}</b>` : `<b>No shelf location</b>`;
       const palHtml = palletEditor(c, p, a);
@@ -1260,7 +1366,7 @@
         <div class="prow prow-sh">
           <div class="prow-head"><span class="chip chip-sh">2 · Refill (F2F3 shelf)</span>${Array.isArray(p.stock) && (p.stock.length || !p.loc.length) ? "" : `<span class="ploc">Shelf: ${shelfLoc}</span>`}</div>
           ${shelfStockHtml(p)}
-          ${shelfSuggestHtml(p)}
+          ${shelfSuggestHtml(p, a)}
           ${stepper("sh", a.shelf, "Boxes to refill")}
         </div>
         <div class="prow prow-pl">
@@ -1353,7 +1459,9 @@
     for (const p of list) {
       const k = allocKey(c.id, p.s);
       if (!parseAlloc(ticks[k])) resetConfirm.delete(k);
-      const sig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", ticks[k] ? ticks[k].ms : 0, resetConfirm.has(k)]);
+      const pa = productAlloc(c.id, p);
+      const suggestionSig = [shelfSuggestHtml(p, pa), ...pa.pallets.map((x) => Number(x.n) > 0 ? palletSuggestHtml(c.id, String(x.id).trim(), x.kind) : "")];
+      const sig = JSON.stringify([c.id, ticks[k] ? ticks[k].who : "", ticks[k] ? ticks[k].ms : 0, resetConfirm.has(k), suggestionSig]);
       let card = existing.get(p.s);
       if (!card || card.dataset.sig !== sig) {
         // Ignore timestamp-only changes from server confirmation when the value is the same.
@@ -1400,6 +1508,30 @@
     for (let i = 0; i < idx; i++) card.insertBefore(nodes[i], keep);
     for (let i = idx + 1; i < nodes.length; i++) card.appendChild(nodes[i]);
     keep.querySelector(".prow-head").replaceWith(target.querySelector(".prow-head"));
+    if (active.hasAttribute("data-in")) {
+      const oldShelf = keep.querySelector(".shelf-suggest");
+      const newShelf = target.querySelector(".shelf-suggest");
+      if (oldShelf && newShelf) oldShelf.replaceWith(newShelf);
+      else if (oldShelf) oldShelf.remove();
+      else if (newShelf) {
+        const remaining = keep.querySelector(".stepper, .stepper-row");
+        const anchor = keep.querySelector(":scope > .stepper");
+        if (anchor) keep.insertBefore(newShelf, anchor);
+        else keep.appendChild(newShelf);
+      }
+    }
+    if (active.hasAttribute("data-pal")) {
+      const oldRows = [...keep.querySelectorAll(".pal-edit-row")];
+      const newRows = [...target.querySelectorAll(".pal-edit-row")];
+      oldRows.forEach((row, i) => {
+        if (!newRows[i]) return;
+        const oldSug = row.querySelector(".pallet-suggest");
+        const newSug = newRows[i].querySelector(".pallet-suggest");
+        if (oldSug && newSug) oldSug.replaceWith(newSug);
+        else if (oldSug) oldSug.remove();
+        else if (newSug) row.appendChild(newSug);
+      });
+    }
     if (active.hasAttribute("data-pal")) {
       const oldInputs = [...keep.querySelectorAll("[data-pal]")];
       const newInputs = [...target.querySelectorAll("[data-pal]")];
@@ -2144,7 +2276,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261231-0855", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261231-0858", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2157,7 +2289,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261231-0855";
+  const PAGE_VERSION = "20261231-0858";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;

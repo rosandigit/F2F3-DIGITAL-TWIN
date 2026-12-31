@@ -482,3 +482,6 @@ details.fin-pal summary { padding: 10px 14px; font-weight: 700; font-size: 13.5p
 }
 .suggest-reason { margin-top: 2px; color: #047857; font-size: 12px; }
 .pallet-suggest { margin: 6px 10px; }
+
+.pal-edit-row { flex-wrap: wrap; }
+.pal-edit-row .pallet-suggest { flex: 0 0 100%; margin: 0; min-width: 0; }
