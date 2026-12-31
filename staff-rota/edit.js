@@ -3,7 +3,7 @@
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=offleave1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday } from "./parser.js?v=addtask2";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -34,7 +34,7 @@ export function canEditRota(user) {
 }
 
 function norm(text) {
-  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  return String(text || "").replace(/\u200B/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 function siteOf(week, siteId) {
@@ -73,6 +73,7 @@ function dayLabel(week, dayKey) {
 // Same matching idea as the Apps Script: which PER PERSON line belongs to this grid task.
 const TASK_LINES = [
   [/computer 1/, ["computer 1"]],
+  [/^minus\/doubt stock count/, ["minus/doubt stock count"]],
   [/computer 2/, ["computer 2"]],
   [/machine packing/, ["machine packing"]],
   [/^packing$/, ["packing"]],
@@ -309,7 +310,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=offleave1");
+  const { parseCsv } = await import("./parser.js?v=addtask2");
   return parseCsv(await response.text());
 }
 

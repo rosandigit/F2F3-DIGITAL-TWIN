@@ -28,17 +28,18 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=offleave1";
+} from "./parser.js?v=addtask2";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=offleave1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=addtask2";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=offleave1";
+import { rangeFromTab } from "./parser.js?v=addtask2";
 import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=offleave1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=addtask2";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=offleave1";
+} from "./offleave.js?v=addtask2";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=addtask2";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -163,6 +164,16 @@ app.addEventListener("click", (event) => {
     const result = applyTick(button.dataset, state.person);
     render({ keepScroll: true });
     postTick(result);
+  } else if (action === "task-add" || action === "task-delete") {
+    const week = currentWeek();
+    if (!canEditRota(login.user) || !week) return;
+    if (action === "task-add") openAddTask({ week, siteId: button.dataset.site === "f2" ? "f2" : "u3" });
+    else openDeleteTask({ week, siteId: button.dataset.site === "f2" ? "f2" : "u3", task: button.dataset.task });
+    renderAddTaskDialog();
+    return;
+  } else if (action === "task-add-save" || action === "task-delete-save" || action === "task-add-cancel") {
+    handleAddTaskAction(action, button);
+    return;
   } else if (action === "rota-edit") {
     const week = currentWeek();
     if (!canEditRota(login.user) || !week) return;
@@ -1075,7 +1086,7 @@ function pdfCell(task, day, week) {
 }
 
 function weekPdfModel(week, site, days) {
-  const tasks = site.tasks.filter((task) => task.days.some((day) => day.raw));
+  const tasks = site.tasks.filter((task) => task.added || task.days.some((day) => day.raw));
   const head = days.map((day) => {
     const holiday = wholeDayHoliday(week, day.key);
     const half = isHalfDay(day.iso) && !holiday;
@@ -1132,7 +1143,7 @@ function hoursCard() {
 }
 
 function weekTable(site, days, week) {
-  const tasks = site.tasks.filter((task) => task.days.some((day) => day.raw));
+  const tasks = site.tasks.filter((task) => task.added || task.days.some((day) => day.raw));
   const head = days.map((day) => {
     const holiday = wholeDayHoliday(week, day.key);
     const half = isHalfDay(day.iso) && !holiday;
@@ -1142,9 +1153,9 @@ function weekTable(site, days, week) {
   }).join("");
   const rows = tasks.map((task) => {
     const cells = days.map((day) => weekCell(task, day, week, site.id)).join("");
-    return `<tr><th>${esc(task.task)}</th>${cells}</tr>`;
+    return `<tr><th><span class="task-name">${esc(task.task)}</span>${deleteRowButtonHtml({ week, siteId: site.id, task, user: login.user })}</th>${cells}</tr>`;
   }).join("");
-  return `<section class="site-table ${site.id}"><h3>${esc(site.label)}</h3><div class="week-scroll"><table class="grid-table"><thead><tr><th>Task</th>${head}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return `<section class="site-table ${site.id}"><h3>${esc(site.label)}</h3><div class="week-scroll"><table class="grid-table week-grid"><thead><tr><th>Task</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>${addTaskBarHtml({ week, siteId: site.id, user: login.user })}</section>`;
 }
 
 function weekCell(task, day, week, siteId = "") {
@@ -2292,4 +2303,21 @@ bindOffLeave({
   user: () => login.user,
   weeks: () => state.weeks || [],
   today: () => londonTodayIso(),
+});
+
+function renderAddTaskDialog() {
+  let root = document.querySelector("#addtask-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "addtask-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = addTaskDialogHtml();
+}
+
+bindAddTask({
+  rerender: renderAddTaskDialog,
+  reload: async () => { await refresh(); renderAddTaskDialog(); },
+  user: () => login.user,
+  weeks: () => state.weeks || [],
 });

@@ -1338,7 +1338,7 @@ export function parseWeek(rows, tabName) {
     }
     if (mode === "grid" && site && cells[0] && gridDays.length) {
       const days = gridDays.map(({ index, day }) => cellDay(day, cells[index + 1] || ""));
-      site.tasks.push({ task: cells[0].replace(/\s+/g, " "), days });
+      site.tasks.push({ task: cells[0].replace(/\u200B/g, "").replace(/\s+/g, " ").trim(), added: /\u200B/.test(cells[0]), days });
       continue;
     }
     if (mode === "person" && personHeader && cells[0] && !/^name$/i.test(cells[0])) {

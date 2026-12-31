@@ -33,7 +33,7 @@ function doGet(e) {
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
   } else if (params.action === "rotaEditSupport") {
-    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION };
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION, addTask: ADD_TASK_VERSION, deleteTask: DELETE_TASK_VERSION };
   } else if (params.action === "offLeave") {
     try { payload = offLeavePayload(); } catch (err) { payload = { ok: false, error: String((err && err.message) || err) }; }
   } else {
@@ -132,6 +132,8 @@ function doPost(e) {
     if (body.action === "taskTick") return saveTaskTick(body);
     if (body.action === "rotaEdit") return saveRotaEdit(body);
     if (body.action === "offLeaveSave") return saveOffLeave(body);
+    if (body.action === "addTask") return addTaskRow(body);
+    if (body.action === "deleteTask") return deleteTaskRow(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");
@@ -324,7 +326,7 @@ function rotaSplitNames(text) {
 }
 
 function rotaNorm(text) {
-  return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  return String(text || "").replace(/\u200B/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 function rotaSection(value) {
@@ -343,6 +345,7 @@ function rotaDayKey(header) {
 // PER PERSON line wording for each grid task.
 var ROTA_TASK_LINES = [
   [/computer 1/, ["computer 1"]],
+  [/^minus\/doubt stock count/, ["minus/doubt stock count"]],
   [/computer 2/, ["computer 2"]],
   [/machine packing/, ["machine packing"]],
   [/^packing$/, ["packing"]],
@@ -389,6 +392,7 @@ function rotaLineMatchesTask(line, siteId, task) {
       if (key === "vendor" && /helping|picking/.test(body)) continue;
       if (key === "packing" && /machine/.test(body)) continue;
       if (key === "fba" && /^others/.test(body)) continue;
+      if (key === "stocks" && /^stocks\s*(\/|\s)\s*admin/.test(body)) continue;
       return true;
     }
   }
@@ -973,4 +977,311 @@ function saveOffLeave(body) {
   payload.weeks = sync.weeks;
   payload.clashes = sync.clashes;
   return json(payload);
+}
+
+// ---- Add / delete a task row (admin only) -----------------------------------
+// POST {action:"addTask", admin, auth, tab, site:"u3"|"f2", task, scope:"week"|"later",
+//       days:{mon:[names], tue:[...], wed:[...], thu:[...], fri:[...], sun:[...]}, dryRun}
+//   Adds a new task row at the end of that site's task rows in the chosen week tab, or in that tab
+//   and every later existing week tab that has not ended (scope "later"). Names go into the day
+//   cells and "U3 <task>" / "F2F3 <task>" lines are added to those people's PER PERSON cells.
+//   The stored task name ends with a zero-width space so the page knows the row was added here
+//   (and shows it even when every day cell is empty). The page hides that character.
+// POST {action:"deleteTask", admin, auth, tab, site, task, dryRun}
+//   Removes any task row (added or existing) from that week tab's site grid only, and removes its
+//   "U3 ..." / "F2F3 ..." PER PERSON lines. Other weeks are not changed.
+//   Pick/pack rows (Computer 1, Computer 2, Packing) are refused because the timelines use them.
+// Both log to "Rota edits". Saturday and holiday columns are never written.
+var ADD_TASK_VERSION = 1;
+var DELETE_TASK_VERSION = 1;
+var PICK_PACK_ROWS = /^(computer\s*1|computer\s*2|packing)$/;
+var ADDED_TASK_MARK = "\u200B";
+
+function atStrip(text) {
+  return String(text || "").replace(/\u200B/g, "").trim();
+}
+
+function atKey(text) {
+  return rotaNorm(atStrip(text));
+}
+
+function atIsMarked(text) {
+  return String(text || "").indexOf(ADDED_TASK_MARK) >= 0;
+}
+
+// Finds the site grid: header row, day columns, first and last task rows (0-based), end of section.
+function atSiteGrid(values, siteId) {
+  var section = "";
+  var info = null;
+  for (var r = 0; r < values.length; r++) {
+    var kind = rotaSection(values[r][0]);
+    if (kind) {
+      if (info && info.sectionEnd == null) info.sectionEnd = r;
+      section = kind;
+      continue;
+    }
+    if (section !== siteId) continue;
+    if (!info && /^task\s*\/\s*role$/i.test(String(values[r][0]).trim())) {
+      info = { headerRow: r, dayCols: {}, firstTask: r + 1, lastTask: r, sectionEnd: null };
+      for (var c = 1; c < values[r].length; c++) {
+        var k = rotaDayKey(values[r][c]);
+        if (k) info.dayCols[k] = c;
+      }
+      continue;
+    }
+    if (info && String(values[r][0] || "").trim()) info.lastTask = r;
+  }
+  if (info && info.sectionEnd == null) info.sectionEnd = values.length;
+  return info;
+}
+
+function atHolidayDays(values, grid) {
+  var out = {};
+  var seen = {};
+  var non = {};
+  for (var r = grid.firstTask; r < grid.sectionEnd; r++) {
+    for (var d in grid.dayCols) {
+      var t = String(values[r][grid.dayCols[d]] || "").trim();
+      if (!t) continue;
+      seen[d] = true;
+      if (!/^holiday/i.test(t)) non[d] = true;
+    }
+  }
+  // Also look at the other site's grid for whole-day holidays.
+  for (var rr = 0; rr < values.length; rr++) {
+    for (var dd in grid.dayCols) {
+      var tt = String(values[rr][grid.dayCols[dd]] || "").trim();
+      if (/^holiday/i.test(tt)) seen[dd] = seen[dd] || false;
+    }
+  }
+  for (var key in seen) out[key] = !non[key] && Boolean(seen[key]);
+  out.sat = true;
+  return out;
+}
+
+function atPersonBlock(values) {
+  var pStart = -1;
+  for (var p = 0; p < values.length; p++) if (rotaSection(values[p][0]) === "person") { pStart = p; break; }
+  if (pStart < 0) return null;
+  var ph = -1;
+  for (var q = pStart + 1; q < values.length; q++) if (/^name$/i.test(String(values[q][0]).trim())) { ph = q; break; }
+  if (ph < 0) return null;
+  var dayCols = {};
+  for (var c = 1; c < values[ph].length; c++) { var k = rotaDayKey(values[ph][c]); if (k) dayCols[k] = c; }
+  var rows = {};
+  for (var pr = ph + 1; pr < values.length; pr++) {
+    var pn = rotaName(values[pr][0]);
+    if (pn && rows[pn.toLowerCase()] == null) rows[pn.toLowerCase()] = pr;
+  }
+  return { dayCols: dayCols, rows: rows };
+}
+
+function atLineMatches(line, siteId, task) {
+  var text = rotaNorm(atStrip(line));
+  var m = text.match(/^(u3\/f2f3|f2f3\/u3|u3|f2f3|unit 3|f2&f3)\s+(.+)$/);
+  var body = m ? m[2] : text;
+  if (m) {
+    var pre = m[1].replace(/\s+/g, "");
+    var shared = pre === "u3/f2f3" || pre === "f2f3/u3";
+    var lineSite = (pre === "u3" || pre === "unit3") ? "u3" : "f2";
+    if (!shared && lineSite !== siteId) return false;
+  }
+  return body === atKey(task) || rotaLineMatchesTask(line, siteId, atStrip(task));
+}
+
+function atTargetTabs(book, tab, scope) {
+  var range = olWeekRange(tab);
+  if (!range) return [];
+  if (scope !== "later") return [tab];
+  var todayIso = Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd");
+  var list = [];
+  book.getSheets().forEach(function (s) {
+    var r = olWeekRange(s.getName());
+    if (!r) return;
+    if (r.start >= range.start && r.end >= todayIso) list.push({ name: s.getName(), start: r.start });
+  });
+  list.sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+  return list.map(function (x) { return x.name; });
+}
+
+function atCleanTask(task) {
+  return atStrip(task).replace(/\s+/g, " ");
+}
+
+function atValidTask(task) {
+  if (!task || task.length > 80) return "Enter a task name (up to 80 characters).";
+  if (/^(off|leave|holiday.*|task\s*\/\s*role|unit 3|f2&f3|f2f3|per person)$/i.test(task)) return "That task name cannot be used.";
+  if (/^[=+\-@]/.test(task)) return "The task name cannot start with =, +, - or @.";
+  return "";
+}
+
+function addTaskRow(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can add tasks." });
+  var tab = String(body.tab || "").trim();
+  if (!olWeekRange(tab)) return json({ ok: false, error: "Only weekly rota tabs can be edited." });
+  var siteId = String(body.site || "");
+  if (siteId !== "u3" && siteId !== "f2") return json({ ok: false, error: "Unknown site." });
+  var task = atCleanTask(body.task);
+  var bad = atValidTask(task);
+  if (bad) return json({ ok: false, error: bad });
+  var scope = body.scope === "later" ? "later" : "week";
+  var dryRun = Boolean(body.dryRun);
+  var wanted = {};
+  var daysIn = body.days || {};
+  ["mon", "tue", "wed", "thu", "fri", "sun"].forEach(function (d) {
+    var list = [];
+    (Array.isArray(daysIn[d]) ? daysIn[d] : []).forEach(function (n) {
+      var c = rotaName(n);
+      if (c && list.indexOf(c) < 0) list.push(c);
+    });
+    wanted[d] = list;
+  });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  if (!book.getSheetByName(tab)) return json({ ok: false, error: "Week tab not found." });
+  var tabs = atTargetTabs(book, tab, scope);
+  var results = [];
+  var code = siteId === "u3" ? "U3" : "F2F3";
+  for (var ti = 0; ti < tabs.length; ti++) {
+    var sheet = book.getSheetByName(tabs[ti]);
+    var values = sheet.getDataRange().getDisplayValues();
+    var grid = atSiteGrid(values, siteId);
+    var res = { tab: tabs[ti], added: false, note: "", cells: {}, perPerson: [] };
+    if (!grid) { res.note = "Site grid not found."; results.push(res); continue; }
+    var exists = false;
+    for (var r = grid.firstTask; r < grid.sectionEnd; r++) if (atKey(values[r][0]) === atKey(task)) exists = true;
+    if (exists) { res.note = "This task is already in the " + (siteId === "u3" ? "Unit 3" : "F2&F3") + " grid."; results.push(res); continue; }
+    var holidays = atHolidayDays(values, grid);
+    var people = atPersonBlock(values);
+    var newRow = grid.lastTask + 1; // 0-based index where the new row goes
+    var rowValues = [];
+    var width = Math.max(sheet.getLastColumn(), 7);
+    for (var w = 0; w < width; w++) rowValues.push("");
+    rowValues[0] = task + ADDED_TASK_MARK;
+    var ppChanges = [];
+    ["mon", "tue", "wed", "thu", "fri", "sun"].forEach(function (d) {
+      var col = grid.dayCols[d];
+      if (col == null || holidays[d]) return;
+      var names = wanted[d];
+      if (!names.length) return;
+      rowValues[col] = names.length === 2 ? names.join(" and ") : names.join(", ");
+      res.cells[d] = rowValues[col];
+      if (!people || people.dayCols[d] == null) return;
+      var pCol = people.dayCols[d];
+      names.forEach(function (person) {
+        var prow = people.rows[person.toLowerCase()];
+        if (prow == null) { res.note += (res.note ? " " : "") + person + " is not in PER PERSON."; return; }
+        var raw = String(values[prow][pCol] || "").trim();
+        if (/^holiday/i.test(raw)) return;
+        var lines = rotaLines(raw);
+        if (lines.some(function (l) { return atLineMatches(l, siteId, task); })) return;
+        lines.push(code + " " + task);
+        var value = lines.join("\n");
+        ppChanges.push({ row: prow, col: pCol, person: person, day: d, before: raw, after: value });
+        values[prow][pCol] = value;
+      });
+    });
+    res.perPerson = ppChanges.map(function (u) { return { person: u.person, day: u.day, before: u.before, after: u.after }; });
+    res.row = newRow + 1;
+    if (!dryRun) {
+      // Write PER PERSON before inserting the row, because the insert moves the PER PERSON rows down.
+      ppChanges.forEach(function (u) { sheet.getRange(u.row + 1, u.col + 1).setValue(u.after); });
+      sheet.insertRowAfter(grid.lastTask + 1);
+      var src = sheet.getRange(grid.lastTask + 1, 1, 1, width);
+      var dst = sheet.getRange(newRow + 1, 1, 1, width);
+      src.copyTo(dst, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      dst.setValues([rowValues]);
+    }
+    res.added = true;
+    results.push(res);
+  }
+  if (!dryRun && results.some(function (x) { return x.added; })) {
+    atLog(book, admin, tabs[0], siteId, "Add task: " + task, scope === "later" ? "this week and later weeks" : "this week", "", task,
+      results.map(function (x) { return x.tab + ": " + (x.added ? "row " + x.row + " " + JSON.stringify(x.cells) : "not added (" + x.note + ")") + (x.perPerson.length ? " | " + x.perPerson.map(function (u) { return u.person + " " + u.day + " " + JSON.stringify(u.before) + " -> " + JSON.stringify(u.after); }).join(" | ") : ""); }).join(" || "));
+  }
+  SpreadsheetApp.flush();
+  return json({ ok: true, dryRun: dryRun, task: task, results: results });
+}
+
+function deleteTaskRow(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can delete tasks." });
+  var tab = String(body.tab || "").trim();
+  if (!olWeekRange(tab)) return json({ ok: false, error: "Only weekly rota tabs can be edited." });
+  var siteId = String(body.site || "");
+  if (siteId !== "u3" && siteId !== "f2") return json({ ok: false, error: "Unknown site." });
+  var task = atCleanTask(body.task);
+  if (!task) return json({ ok: false, error: "Unknown task." });
+  var scope = "week"; // Delete always applies to the chosen week only.
+  var dryRun = Boolean(body.dryRun);
+  if (PICK_PACK_ROWS.test(atKey(task))) return json({ ok: false, error: "Computer 1, Computer 2 and Packing cannot be deleted, because the pick/pack timelines use them." });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  if (!book.getSheetByName(tab)) return json({ ok: false, error: "Week tab not found." });
+  var tabs = [tab];
+  var results = [];
+  for (var ti = 0; ti < tabs.length; ti++) {
+    var sheet = book.getSheetByName(tabs[ti]);
+    var values = sheet.getDataRange().getDisplayValues();
+    var grid = atSiteGrid(values, siteId);
+    var res = { tab: tabs[ti], deleted: false, note: "", perPerson: [] };
+    if (!grid) { res.note = "Site grid not found."; results.push(res); continue; }
+    var row = -1;
+    for (var r = grid.firstTask; r < grid.sectionEnd; r++) if (atKey(values[r][0]) === atKey(task)) { row = r; break; }
+    if (row < 0) { res.note = "Task row not found."; results.push(res); continue; }
+    var people = atPersonBlock(values);
+    var ppChanges = [];
+    var olData = null;
+    try { olData = olRead(olSheet(book, false)); } catch (err) { olData = null; }
+    var weekRange = olWeekRange(tabs[ti]);
+    if (people) {
+      for (var d in people.dayCols) {
+        var pCol = people.dayCols[d];
+        // Also check every person, in case the grid cell and PER PERSON differ.
+        Object.keys(people.rows).forEach(function (key) {
+          var prow = people.rows[key];
+          var raw = String(values[prow][pCol] || "");
+          var lines = raw.split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean);
+          var kept = lines.filter(function (l) { return !atLineMatches(l, siteId, task); });
+          if (kept.length !== lines.length && !ppChanges.some(function (u) { return u.row === prow && u.col === pCol; })) {
+            var after = kept.join("\n");
+            // If the cell only held this task because the person was OFF or on leave, put OFF / LEAVE back.
+            if (!after && olData && weekRange) {
+              var who = rotaName(values[prow][0]);
+              var iso = olAddDays(weekRange.start, OL_DAYS.indexOf(d));
+              var offs = olWeeklyOn(olData, who, iso);
+              if (olLeaveOn(olData, who, iso)) after = "LEAVE";
+              else if (offs && offs.indexOf(d) >= 0) after = "OFF";
+            }
+            ppChanges.push({ row: prow, col: pCol, person: rotaName(values[prow][0]), day: d, before: raw, after: after });
+          }
+        });
+      }
+    }
+    res.perPerson = ppChanges.map(function (u) { return { person: u.person, day: u.day, before: u.before, after: u.after }; });
+    res.row = row + 1;
+    if (!dryRun) {
+      ppChanges.forEach(function (u) { sheet.getRange(u.row + 1, u.col + 1).setValue(u.after); });
+      sheet.deleteRow(row + 1);
+    }
+    res.deleted = true;
+    results.push(res);
+  }
+  if (!dryRun && results.some(function (x) { return x.deleted; })) {
+    atLog(book, admin, tab, siteId, "Delete task: " + task, "this week only", task, "",
+      results.map(function (x) { return x.tab + ": " + (x.deleted ? "row " + x.row + " deleted" : "not deleted (" + x.note + ")") + (x.perPerson.length ? " | " + x.perPerson.map(function (u) { return u.person + " " + u.day + " " + JSON.stringify(u.before) + " -> " + JSON.stringify(u.after); }).join(" | ") : ""); }).join(" || "));
+  }
+  SpreadsheetApp.flush();
+  return json({ ok: true, dryRun: dryRun, task: task, results: results });
+}
+
+function atLog(book, admin, tab, siteId, what, day, before, after, details) {
+  try {
+    var log = book.getSheetByName(ROTA_EDIT_LOG);
+    if (!log) {
+      log = book.insertSheet(ROTA_EDIT_LOG);
+      log.appendRow(["Timestamp (UK)", "Admin", "Week tab", "Site", "Task", "Day", "Before", "After", "PER PERSON changes"]);
+      log.getRange(1, 1, 1, 9).setFontWeight("bold");
+    }
+    log.appendRow([Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm"), admin, tab, siteId === "u3" ? "Unit 3" : "F2&F3", what, day, before, after, details]);
+  } catch (err) { /* log is optional */ }
 }

@@ -611,3 +611,76 @@ button:focus-visible { outline: 3px solid #f0a04b; outline-offset: 2px; }
 td.clash { background: #fff1f0; box-shadow: inset 0 0 0 2px #d9534f; }
 .clash-note { display: block; color: #a3261d; font-weight: 700; margin-top: 2px; }
 .card .clash-note { margin: 0 0 4px; }
+
+/* Add task */
+.addtask-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.addtask-btn { padding: 10px 16px; min-height: 44px; border-radius: 8px; border: 1px solid #1f4f8f; background: #1f4f8f; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.addtask-deletes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.9rem; }
+.addtask-del { padding: 8px 10px; min-height: 40px; border-radius: 8px; border: 1px solid #d9a3a0; background: #fff1f0; color: #a3261d; font: inherit; font-size: 0.9rem; cursor: pointer; }
+.addtask-dialog { width: min(640px, 100%); box-sizing: border-box; overflow-x: hidden; }
+.addtask-dialog *, .ol-dialog * { box-sizing: border-box; }
+.addtask-scope { border: 1px solid #c5ced6; border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
+.addtask-scope legend { font-weight: 700; padding: 0 4px; }
+.addtask-scope label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.addtask-scope input { width: 20px; height: 20px; flex: none; }
+.addtask-label { font-weight: 700; margin: 10px 0 4px; }
+.addtask-days { display: grid; gap: 6px; }
+.addtask-day { display: grid; grid-template-columns: 72px 1fr; gap: 6px; border: 1px solid #e1e6eb; border-radius: 8px; padding: 6px 8px; }
+.addtask-day.is-off { background: #f4f1ea; }
+.addtask-day-name { margin: 0; font-weight: 700; padding-top: 6px; }
+.addtask-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 2px 8px; min-width: 0; }
+.addtask-names .edit-name { min-height: 40px; }
+.addtask-dialog .edit-actions button, .ol-dialog .edit-actions button { min-height: 44px; }
+
+/* Phones: full-width dialogs, big tap targets, stacked day pickers */
+@media (max-width: 520px) {
+  .edit-backdrop { padding: 8px 6px; }
+  .edit-dialog, .addtask-dialog, .ol-dialog { width: 100%; padding: 12px; border-radius: 10px; }
+  .addtask-day { grid-template-columns: 1fr; }
+  .addtask-day-name { padding-top: 0; }
+  .addtask-names { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .addtask-dialog input[type="text"], .addtask-dialog input[type="password"], .addtask-dialog select,
+  .ol-dialog input, .ol-dialog select, .edit-dialog input[type="password"] { font-size: 16px; min-height: 44px; }
+  .addtask-btn { width: 100%; }
+  .ol-small { min-height: 40px; padding: 8px 12px; }
+  .ol-table th, .ol-table td { padding: 6px; }
+  .edit-actions { flex-wrap: wrap; }
+  .edit-actions button { flex: 1 1 120px; }
+}
+@media (max-width: 360px) {
+  .addtask-names { grid-template-columns: 1fr; }
+}
+
+
+/* Week grid: one-glance view */
+.week-grid .task-name { display: inline; }
+.week-grid .row-del {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; margin: 2px 0 0 6px; padding: 0; vertical-align: middle;
+  border-radius: 6px; border: 1px solid #d9a3a0; background: #fff1f0; color: #a3261d;
+  font: inherit; font-size: 0.85rem; font-weight: 800; line-height: 1; cursor: pointer;
+}
+.week-grid .row-del.is-locked { border-color: transparent; background: transparent; color: #8a94a0; cursor: default; font-size: 0.8rem; }
+.week-grid th:first-child { white-space: normal; overflow-wrap: anywhere; }
+
+/* Desktop: Task + Mon-Sun fit with no sideways scroll; sticky column never covers day cells */
+@media (min-width: 900px) {
+  .wrap { width: min(1320px, calc(100% - 32px)); }
+  .week-grid { table-layout: fixed; width: 100%; min-width: 0; }
+  .week-grid th, .week-grid td { min-width: 0; padding: 5px 6px; font-size: 0.84rem; overflow-wrap: anywhere; }
+  .week-grid th:first-child, .week-grid td:first-child, .week-grid thead th:first-child {
+    position: static; width: 17%; min-width: 0; max-width: none; box-shadow: none;
+  }
+  .week-grid th.holiday, .week-grid td.holiday { width: 6.5%; padding-left: 3px; padding-right: 3px; font-size: 0.76rem; }
+  .week-grid thead th small { font-size: 0.7rem; line-height: 1.15; }
+  .week-grid .edit-cell { position: relative; display: block; padding: 3px 5px; min-height: 28px; font-size: 0.84rem; }
+  .week-grid .edit-pencil { position: absolute; top: 0; right: 2px; font-size: 0.68rem; opacity: 0.55; line-height: 1; }
+  .week-grid .clash-note { font-size: 0.72rem; }
+  .week-grid .row-del { width: 24px; height: 24px; margin-left: 4px; font-size: 0.78rem; }
+}
+
+/* Phones and small screens: sideways scroll is fine, but the Task column scrolls away instead of covering the first day */
+@media (max-width: 899px) {
+  .week-grid th:first-child, .week-grid td:first-child, .week-grid thead th:first-child { position: static; box-shadow: none; }
+  .week-grid .row-del { width: 40px; height: 40px; font-size: 1rem; }
+}
