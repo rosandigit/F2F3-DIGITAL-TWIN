@@ -474,3 +474,11 @@ details.fin-pal summary { padding: 10px 14px; font-weight: 700; font-size: 13.5p
   .fin-desc { max-width: none; }
   details.fin-pal summary { min-height: 44px; box-sizing: border-box; overflow-wrap: anywhere; }
 }
+
+.shelf-suggest, .pallet-suggest {
+  margin-top: 6px; padding: 7px 9px; border-radius: 9px;
+  background: #ecfdf5; border: 1px dashed #34d399; color: #065f46;
+  font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere;
+}
+.suggest-reason { margin-top: 2px; color: #047857; font-size: 12px; }
+.pallet-suggest { margin: 6px 10px; }

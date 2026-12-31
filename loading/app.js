@@ -1023,7 +1023,7 @@
         ${split.length > 1 ? `<button type="button" class="pal-remove" data-act="pal-remove" data-index="${i}" aria-label="Remove pallet ${i + 1}">×</button>` : ""}
       </div>`;
     }).join("");
-    return rows + palletEditNote(p, a) +
+    return rows + palletEditNote(p, a) + palletSuggestHtml() +
       `<button type="button" class="pal-add" data-act="pal-add" ${a.pal < 2 ? "disabled" : ""}>+ Add pallet</button>`;
   }
 
@@ -1178,6 +1178,24 @@
     </div>`;
   }
 
+  function shelfSuggestHtml(p) {
+    const sug = DATA.shelfSuggest && DATA.shelfSuggest[p.s];
+    if (!sug || p.loc.length) return "";
+    const near = sug.near
+      ? ` · near ${esc(sug.near)} at ${esc(sug.nearLoc)}`
+      : "";
+    let empty = "empty";
+    if (sug.kind === "zero") empty = `empty, still assigned to ${esc(sug.assigned)}`;
+    return `<div class="shelf-suggest">
+      <div><b>Suggested shelf: ${esc(sug.bin)}</b> (${empty})${near}</div>
+      <div class="suggest-reason">${esc(sug.where || "")}${sug.why ? " · " + esc(sug.why) : ""}. Suggestion only, not set in LEDSone. As of ${esc(DATA.suggestAsOf || "")}.</div>
+    </div>`;
+  }
+
+  function palletSuggestHtml() {
+    return `<div class="pallet-suggest">Suggested pallet location: none found. LEDSone has no empty pallet/bulk position recorded. Suggestion only, not set in LEDSone.</div>`;
+  }
+
   function shelfStockHtml(p) {
     if (!Array.isArray(p.stock)) return "";
     const num = (n) => Number(n).toLocaleString("en-GB");
@@ -1216,7 +1234,7 @@
 
     let flow = "";
     if (a.full) {
-      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>`;
+      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>${shelfSuggestHtml(p)}`;
     } else {
       const shelfLoc = p.loc.length ? `<b>${esc(p.loc.join(" / "))}</b>` : `<b>No shelf location</b>`;
       const palHtml = palletEditor(c, p, a);
@@ -1224,6 +1242,7 @@
         <div class="prow prow-sh">
           <div class="prow-head"><span class="chip chip-sh">2 · Refill (F2F3 shelf)</span>${Array.isArray(p.stock) && (p.stock.length || !p.loc.length) ? "" : `<span class="ploc">Shelf: ${shelfLoc}</span>`}</div>
           ${shelfStockHtml(p)}
+          ${shelfSuggestHtml(p)}
           ${stepper("sh", a.shelf, "Boxes to refill")}
         </div>
         <div class="prow prow-pl">
@@ -1859,6 +1878,7 @@
             <span class="pill-type pill-${pal.kind}">${KIND_LABEL[pal.kind]}</span>
             <span style="font-weight:600;color:var(--muted);font-size:13px">${esc(pal.sup)}</span>
           </div>
+          ${pal.kind !== "u3" ? `<div class="pallet-suggest">Suggested pallet location: none found in LEDSone (no empty pallet/bulk position recorded).</div>` : ""}
           <div class="pallet-meta">
             <b>${done} / ${pal.boxes}</b> cartons ticked · ${pal.pcs.toLocaleString()} pcs ·
             Final height <b>${pal.h.toFixed(2)} m</b> incl. pallet · ${pal.kg.toFixed(1)} kg · ${esc(pal.size)} mm ·
@@ -2006,6 +2026,7 @@
       det.dataset.finalKey = c.id + "|" + p.id;
       det.innerHTML = `
         <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h.toFixed(2)} m · ${esc(p.sup)})</summary>
+        ${p.kind !== "u3" ? `<div class="pallet-suggest">Suggested pallet location: none found in LEDSone (no empty pallet/bulk position recorded).</div>` : ""}
         <div class="tbl-wrap">
           <table class="final-table">
             <thead>
@@ -2105,7 +2126,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261230-1725", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261231-0846", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2118,7 +2139,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261230-1725";
+  const PAGE_VERSION = "20261231-0846";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
