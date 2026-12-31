@@ -625,3 +625,10 @@ html { scroll-padding-top: 60px; }
   #summaryBar:has(.tot-strip) .tot-note { grid-column: 2; grid-row: 1; }
   #summaryBar:has(.tot-strip) .voice-summary { grid-row: 2; }
 }
+
+.chip-ghost { background: transparent !important; border: 1.5px dashed #a78bfa; color: #6d5ca8 !important; }
+.u3-pending [data-in="u3"] { border-style: dashed; color: #8b83a8; background: repeating-linear-gradient(135deg, #fff, #fff 8px, #faf8ff 8px, #faf8ff 16px); }
+.u3-confirm { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12.5px; color: #64748b; }
+.u3-confirm-btn { min-height: 44px; flex: 1 1 150px; padding: 7px 10px; border-radius: 9px; border: 1px solid #6d28d9; background: #6d28d9; color: #fff; font-size: 13px; font-weight: 700; }
+.u3-confirmed { color: #166534; font-weight: 700; }
+.full-ok.u3-plan-only { background: #f8fafc; color: #64748b; border: 1.5px dashed #cbd5e1; font-size: 14px; }

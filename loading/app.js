@@ -261,6 +261,109 @@
     await pushItems(items);
   }
 
+  const U3_EMPTY = "No products set to Unit 3 yet — set them in Products";
+
+  function confirmedU3(c, p) {
+    const a = productAlloc(c.id, p);
+    return a.saved && a.u > 0 ? a.u : 0;
+  }
+
+  function skuWeight(p, ln) {
+    const sizes = p.sizes || [];
+    const size = sizes.find((z) => z.d === ln.d) || sizes[0];
+    return size && Array.isArray(size.kg) && size.kg.length ? Number(size.kg[0]) || 0 : 0;
+  }
+
+  // Only saved Products allocations put cartons in the Unit 3 van.
+  function unit3Pallets(c) {
+    const products = new Map((c.products || []).map((p) => [p.s, p]));
+    const remaining = new Map();
+    for (const p of c.products || []) {
+      const n = confirmedU3(c, p);
+      if (n > 0) remaining.set(p.s, n);
+    }
+    const original = c.pallets.filter((p) => p.kind === "u3");
+    const last = new Map();
+    for (const pal of original) {
+      for (const ln of pal.lines) last.set(ln.s, ln);
+    }
+    const out = [];
+    for (const pal of original) {
+      const lines = [];
+      let same = true;
+      for (const ln of pal.lines) {
+        const left = remaining.get(ln.s) || 0;
+        let take = Math.min(ln.c, left);
+        if (last.get(ln.s) === ln && left > take) take = left;
+        remaining.set(ln.s, left - take);
+        if (take !== ln.c) same = false;
+        if (take <= 0) continue;
+        const q = take === ln.c ? ln.q : Math.round((ln.c ? ln.q / ln.c : 0) * take);
+        lines.push({ ...ln, c: take, q });
+      }
+      if (!lines.length) continue;
+      if (same) {
+        out.push(pal);
+        continue;
+      }
+      let kg = 0;
+      for (const ln of lines) kg += ln.c * skuWeight(products.get(ln.s), ln);
+      out.push({
+        ...pal, lines, adjusted: true,
+        boxes: lines.reduce((n, ln) => n + ln.c, 0),
+        pcs: lines.reduce((n, ln) => n + ln.q, 0),
+        kg, h: null, lays: ""
+      });
+    }
+    const added = [];
+    for (const p of c.products || []) {
+      if (last.has(p.s)) continue;
+      let left = remaining.get(p.s) || 0;
+      if (left <= 0) continue;
+      const sizes = p.sizes && p.sizes.length ? p.sizes : [{ d: "", c: p.tot, kg: [0] }];
+      sizes.forEach((z, i) => {
+        if (left <= 0) return;
+        const take = i === sizes.length - 1 ? left : Math.min(left, Number(z.c) || 0);
+        if (take <= 0) return;
+        const units = p.units && p.units.length ? Number(p.units[Math.min(i, p.units.length - 1)]) || 0 : 0;
+        added.push({ s: p.s, n: p.n, c: take, q: take * units, d: z.d || "", l: "—", loc: p.u3loc || "", note: "" });
+        left -= take;
+      });
+    }
+    if (added.length) {
+      out.push({
+        id: "Added from Products", kind: "u3", sup: "", adjusted: true,
+        boxes: added.reduce((n, ln) => n + ln.c, 0),
+        pcs: added.reduce((n, ln) => n + ln.q, 0),
+        kg: added.reduce((n, ln) => n + ln.c * skuWeight(products.get(ln.s), ln), 0),
+        h: null, lays: "", size: "", lines: added
+      });
+    }
+    return out;
+  }
+
+  function visiblePallets(c) {
+    const u3 = unit3Pallets(c);
+    const out = [];
+    const planned = c.pallets.filter((p) => p.kind === "u3");
+    const byId = new Map(u3.map((p) => [p.id, p]));
+    let lastU3 = -1;
+    c.pallets.forEach((p, i) => { if (p.kind === "u3") lastU3 = i; });
+    c.pallets.forEach((p, i) => {
+      if (p.kind !== "u3") out.push(p);
+      else if (byId.has(p.id)) out.push(byId.get(p.id));
+      if (i === lastU3 || (lastU3 === -1 && i === c.pallets.length - 1)) {
+        const plannedIds = new Set(planned.map((x) => x.id));
+        for (const x of u3) if (!plannedIds.has(x.id)) out.push(x);
+      }
+    });
+    return out;
+  }
+
+  function palletHeight(p) {
+    return p.h === null || p.h === undefined ? "—" : p.h.toFixed(2) + " m";
+  }
+
   function getContainer() {
     return DATA.containers.find((c) => c.id === cid) || DATA.containers[0];
   }
@@ -914,7 +1017,7 @@
     if (!["A1", "A2", "A3"].includes(parts[0]) || parts.length < 4) return null;
     const u = parseInt(parts[1], 10);
     const auto = parts[0] !== "A1" && parts[2] === "auto";
-    const plan = parts[0] === "A3" && parts[2] === "plan";
+    const plan = (parts[0] === "A2" || parts[0] === "A3") && parts[2] === "plan";
     const s = auto || plan ? null : parseInt(parts[2], 10);
     if (isNaN(u) || (!auto && !plan && isNaN(s))) return null;
     let pallets = null;
@@ -1351,6 +1454,20 @@
     </div>`;
   }
 
+  function u3ConfirmHtml(p, a) {
+    if (!a.saved) {
+      if (p.u3 > 0) {
+        return `<div class="u3-confirm u3-unconfirmed">
+          <span><b>Plan: ${p.u3}</b> · Not in Unit 3 van yet</span>
+          <button type="button" class="u3-confirm-btn" data-act="confirm-u3">✓ Confirm Unit 3 (${p.u3})</button>
+        </div>`;
+      }
+      return `<div class="u3-confirm">Plan: 0 · Not in Unit 3 van</div>`;
+    }
+    if (a.u > 0) return `<div class="u3-confirm u3-confirmed">✓ Confirmed: ${a.u} ${a.u === 1 ? "box" : "boxes"} to Unit 3 van</div>`;
+    return `<div class="u3-confirm">Not in Unit 3 van (saved: 0)</div>`;
+  }
+
   function productCard(c, p) {
     const a = productAlloc(c.id, p);
     const img = DATA.imgs[p.s] || "";
@@ -1358,7 +1475,10 @@
     card.className = "pcard" + (a.full ? " full" : "");
     card.dataset.sku = p.s;
 
-    const chips = [`<span class="chip chip-u3">Unit 3 · ${a.u}</span>`];
+    const u3Pending = !a.saved && p.u3 > 0;
+    const chips = [u3Pending
+      ? `<span class="chip chip-u3 chip-ghost">Unit 3 · Plan: ${p.u3}</span>`
+      : `<span class="chip chip-u3">Unit 3 · ${a.u}</span>`];
     if (!a.full) {
       if (a.shelf > 0) chips.push(`<span class="chip chip-sh">Refill · ${a.shelf}</span>`);
       if (a.pal > 0) chips.push(`<span class="chip chip-pl">Pallet · ${a.pal}</span>`);
@@ -1366,7 +1486,9 @@
 
     let flow = "";
     if (a.full) {
-      flow = `<div class="full-ok">Full to Unit 3 ✓ OK</div>`;
+      flow = u3Pending
+        ? `<div class="full-ok u3-plan-only">Plan: full to Unit 3 — not confirmed yet</div>`
+        : `<div class="full-ok">Full to Unit 3 ✓ OK</div>`;
     } else {
       const shelfLoc = p.loc.length ? `<b>${esc(p.loc.join(" / "))}</b>` : `<b>No shelf location</b>`;
       const palHtml = palletEditor(c, p, a);
@@ -1402,8 +1524,9 @@
       </div>
       <div class="voice-holder">${voiceCardHtml(c.id, p.s)}</div>
       <div class="chips">${chips.join("")}</div>
-      <div class="prow prow-u3">
+      <div class="prow prow-u3${u3Pending ? " u3-pending" : ""}">
         <div class="prow-head"><span class="chip chip-u3">1 · Unit 3 van</span>${p.u3p.length ? `<span class="ploc">${esc(p.u3p.join(", "))}</span>` : ""}</div>
+        <div class="u3-confirm-row">${u3ConfirmHtml(p, a)}</div>
         <div class="stepper-row">
           ${stepper("u3", a.u, "Boxes to Unit 3")}
           <button type="button" class="all-btn" data-act="all">All</button>
@@ -1516,6 +1639,12 @@
     for (let i = 0; i < idx; i++) card.insertBefore(nodes[i], keep);
     for (let i = idx + 1; i < nodes.length; i++) card.appendChild(nodes[i]);
     keep.querySelector(".prow-head").replaceWith(target.querySelector(".prow-head"));
+    if (active.hasAttribute("data-in") && active.dataset.in === "u3") {
+      const oldConfirm = keep.querySelector(".u3-confirm-row");
+      const newConfirm = target.querySelector(".u3-confirm-row");
+      if (oldConfirm && newConfirm) oldConfirm.replaceWith(newConfirm);
+      keep.className = target.className;
+    }
     if (active.hasAttribute("data-in")) {
       const oldShelf = keep.querySelector(".shelf-suggest");
       const newShelf = target.querySelector(".shelf-suggest");
@@ -1579,7 +1708,7 @@
         <div class="tot tot-sh"><span>Refill</span><b>${sh}</b></div>
         <div class="tot tot-pl"><span>Pallet</span><b>${pl}</b></div>
       </div>
-      <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes</div>
+      <div class="tot-note">${(c.products || []).length} products · ${full} full to Unit 3 · boxes · Unit 3 confirmed: ${(c.products || []).reduce((n, p) => n + confirmedU3(c, p), 0)}</div>
       <div class="voice-summary">${voiceSummaryHtml(c)}</div>`;
     bindVoiceCount();
   }
@@ -1798,9 +1927,15 @@
     if (!p) return;
     const a = productAlloc(c.id, p);
     const act = btn.dataset.act;
-    if (act === "u3+") changeUnit(p, a.u + 1);
+    if (act === "confirm-u3") {
+      if (!a.saved && p.u3 > 0) setAlloc(p, p.u3, "plan", false, c.id);
+    }
+    else if (act === "u3+") changeUnit(p, a.u + 1);
     else if (act === "u3-") changeUnit(p, a.u - 1);
-    else if (act === "all") changeUnit(p, p.tot);
+    else if (act === "all") {
+      if (!a.saved && p.tot > 0 && a.u === p.tot) setAlloc(p, p.tot, "plan", false, c.id);
+      else changeUnit(p, p.tot);
+    }
     else if (act === "sh+") changeRefill(p, a.shelf + 1);
     else if (act === "sh-") changeRefill(p, a.shelf - 1);
     else if (act === "reset" || act === "reset-no" || act === "reset-yes") {
@@ -1917,7 +2052,7 @@
   }
 
   function renderSummary(c) {
-    const u3 = c.pallets.filter((p) => p.kind === "u3");
+    const u3 = unit3Pallets(c);
     const f2 = c.pallets.filter((p) => p.kind !== "u3");
     const stat = (ps) => {
       const tot = ps.reduce((a, p) => a + p.boxes, 0);
@@ -1970,7 +2105,7 @@
     }
 
     const pool = view === "u3"
-      ? c.pallets.filter((p) => p.kind === "u3")
+      ? unit3Pallets(c)
       : view === "f2"
         ? c.pallets.filter((p) => p.kind !== "u3" && (f2Type === "all" || p.kind === f2Type))
         : [];
@@ -2020,7 +2155,7 @@
     }
 
     const pool = view === "u3"
-      ? c.pallets.filter((p) => p.kind === "u3")
+      ? unit3Pallets(c)
       : c.pallets.filter((p) => p.kind !== "u3" && (f2Type === "all" || p.kind === f2Type));
 
     const q = query.trim().toLowerCase();
@@ -2038,6 +2173,10 @@
       }))
       .filter((g) => g.lines.length > 0);
 
+    if (view === "u3" && !pool.length) {
+      root.innerHTML = `<div class="stat-card u3-empty">${U3_EMPTY}</div>`;
+      return;
+    }
     if (!shown.length) {
       if (!root.querySelector(".assigned-pallets")) root.innerHTML = `<div class="stat-card">No matching items for "${esc(query)}".</div>`;
       return;
@@ -2061,8 +2200,9 @@
           ${palletSuggestHtml(c.id, pal.id, pal.kind)}
           <div class="pallet-meta">
             <b>${done} / ${pal.boxes}</b> cartons ticked · ${pal.pcs.toLocaleString()} pcs ·
-            Final height <b>${pal.h.toFixed(2)} m</b> incl. pallet · ${pal.kg.toFixed(1)} kg · ${esc(pal.size)} mm ·
-            Layers: ${esc(pal.lays)} cm
+            ${pal.adjusted
+              ? `Weight about ${pal.kg.toFixed(1)} kg · Confirmed boxes from Products`
+              : `Final height <b>${pal.h.toFixed(2)} m</b> incl. pallet · ${pal.kg.toFixed(1)} kg · ${esc(pal.size)} mm · Layers: ${esc(pal.lays)} cm`}
           </div>
         </div>
         <span class="badge ${isDone ? "live" : ""}">${isDone ? "Complete ✓" : `${pal.boxes - done} left`}</span>
@@ -2161,12 +2301,14 @@
   }
 
   function renderFinal(c, root) {
+    const finalPallets = visiblePallets(c);
+    const hasU3 = finalPallets.some((p) => p.kind === "u3");
     const box = document.createElement("div");
     box.className = "pallet final-summary";
     box.innerHTML = `
       <div class="pallet-head">
         <div class="pallet-title">Final Summary — ${esc(c.label)}</div>
-        <div class="pallet-meta">${c.pallets.length} pallets total</div>
+        <div class="pallet-meta">${finalPallets.length} pallets total</div>${hasU3 ? "" : `<div class="pallet-meta u3-empty">Unit 3 van: ${U3_EMPTY}</div>`}
       </div>
       <div class="tbl-wrap">
         <table class="final-table">
@@ -2178,7 +2320,7 @@
             </tr>
           </thead>
           <tbody>
-            ${c.pallets.map((p) => {
+            ${finalPallets.map((p) => {
               const d = palletTickedCount(p);
               return `<tr>
                 <td class="final-first" data-label="Pallet"><b>${esc(p.id)}</b></td>
@@ -2186,7 +2328,7 @@
                 <td class="final-wide" data-label="Supplier">${esc(p.sup)}</td>
                 <td class="num" data-label="Boxes">${p.boxes}</td>
                 <td class="num" data-label="Pieces">${p.pcs.toLocaleString()}</td>
-                <td class="num" data-label="Height">${p.h.toFixed(2)} m</td>
+                <td class="num" data-label="Height">${palletHeight(p)}</td>
                 <td class="num" data-label="Weight">${p.kg.toFixed(1)} kg</td>
                 <td class="num" data-label="Ticked" style="font-weight:700;color:${d === p.boxes ? "var(--green)" : "inherit"}">${d} / ${p.boxes}</td>
               </tr>`;
@@ -2199,13 +2341,13 @@
     if (assigned) root.appendChild(assigned);
     root.appendChild(box);
 
-    for (const p of c.pallets) {
+    for (const p of finalPallets) {
       const d = palletTickedCount(p);
       const det = document.createElement("details");
       det.className = "fin-pal";
       det.dataset.finalKey = c.id + "|" + p.id;
       det.innerHTML = `
-        <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h.toFixed(2)} m · ${esc(p.sup)})</summary>
+        <summary>${esc(p.id)} — ${KIND_LABEL[p.kind]} (${d}/${p.boxes} ticked · ${p.h === null ? "height —" : p.h.toFixed(2) + " m"} · ${esc(p.sup)})</summary>
         ${palletSuggestHtml(c.id, p.id, p.kind)}
         <div class="tbl-wrap">
           <table class="final-table">
@@ -2306,7 +2448,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261231-1420", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20261231-1436", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2319,7 +2461,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261231-1420";
+  const PAGE_VERSION = "20261231-1436";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;
