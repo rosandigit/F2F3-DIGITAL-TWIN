@@ -866,3 +866,76 @@ td.clash { background: #fff1f0; box-shadow: inset 0 0 0 2px #d9534f; }
 }
 
 @media (max-width: 520px) { .bar-actions { margin-bottom: 4px; } }
+
+/* Compact expected and actual orders */
+.expect-note { font-size: 0.84rem; margin-bottom: 6px; }
+.expect-block h3 { font-size: 0.98rem; margin: 8px 0 4px; }
+.expect-row { display: flex; flex-wrap: nowrap; gap: 5px; overflow: visible; padding-bottom: 2px; }
+.expect-mini { position: relative; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.expect-row .expect-mini { flex: 1 1 0; margin: 0; }
+.expect-mini[open] { z-index: 30; }
+.expect-mini-sum { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 66px; padding: 5px 4px; cursor: pointer; text-align: center; list-style: none; border-radius: 9px; }
+.expect-mini-sum::-webkit-details-marker { display: none; }
+.expect-mini-sum:focus-visible { outline: 3px solid #f0a04b; outline-offset: 1px; }
+.expect-mini-day { font-size: 0.78rem; font-weight: 700; color: var(--muted); line-height: 1.2; }
+.expect-mini-num { font-size: 1.05rem; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
+.expect-mini-actual { font-size: 0.8rem; font-weight: 600; color: var(--f2, #0f6b4f); }
+.expect-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 0.7rem; font-weight: 800; line-height: 1.35; }
+.expect-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.expect-pill.fits { background: #e3f5ec; color: #0f6b4f; }
+.expect-pill.over { background: #fff0d5; color: #9a4d00; }
+.expect-pill.closed { background: #eef0f2; color: #5b6672; }
+.expect-mini.closed { background: #f5f6f7; }
+.expect-mini-detail { position: absolute; top: calc(100% + 4px); left: -1px; width: min(280px, calc(100vw - 24px)); z-index: 40; padding: 10px 12px; background: var(--card, #fff); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(20, 40, 63, 0.2); text-align: left; font-size: 0.86rem; }
+.expect-mini-detail p { margin: 4px 0 0; }
+.expect-mini-detail p:first-child { margin-top: 0; }
+.expect-mini-detail h4 { margin: 8px 0 0; font-size: 0.95rem; }
+.expect-mini-detail .expect-orders, .expect-mini-detail .actual-orders { font-size: 1.15rem; }
+.expect-mini-detail .expect-ok, .expect-mini-detail .expect-bad, .expect-mini-detail .expect-closed { padding: 5px 8px; margin-top: 8px; }
+.day-mini { margin: 0 0 6px; }
+.day-mini > .expect-mini-sum { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; gap: 4px 10px; min-height: 38px; padding: 5px 28px 5px 10px; text-align: left; position: relative; }
+.day-mini > .expect-mini-sum::after { content: "▾"; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.day-mini[open] > .expect-mini-sum::after { content: "▴"; }
+.day-mini .expect-mini-day { font-size: 0.84rem; }
+.day-mini .expect-mini-num { font-size: 0.98rem; }
+.day-mini .expect-mini-actual { font-size: 0.88rem; }
+.day-mini > .expect-mini-detail { width: 100%; }
+.task-mini .expect-mini-task { font-size: 0.82rem; }
+
+@media (hover: hover) and (pointer: fine) {
+  .expect-mini-sum:hover { background: rgba(31, 79, 143, 0.05); }
+}
+@media (max-width: 700px) {
+  .expect-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .expect-mini-sum { min-height: 60px; padding: 4px 3px; }
+  .expect-mini-num { font-size: 1rem; }
+}
+
+.expect-mini-detail .expect-compare { margin-top: 8px; }
+.day-mini { overflow: visible; }
+
+@media (max-width: 700px) {
+  .week-mini > .expect-mini-sum {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    justify-items: start;
+    align-items: center;
+    gap: 2px 3px;
+    min-height: 44px;
+    padding: 4px 6px;
+    text-align: left;
+  }
+  .week-mini .expect-mini-day { grid-column: 1 / -1; }
+  .week-mini .expect-mini-num { font-size: 0.96rem; }
+  .day-mini > .expect-mini-sum { gap: 3px 6px; padding-left: 8px; padding-right: 22px; }
+  .day-mini > .expect-mini-sum::after { right: 7px; }
+  .day-mini .expect-mini-day { font-size: 0.76rem; }
+  .day-mini .expect-mini-num { font-size: 0.86rem; }
+  .day-mini .expect-mini-actual { font-size: 0.78rem; }
+}
+
+@media (max-width: 700px) {
+  .week-mini > .expect-mini-sum { padding: 4px 5px; gap: 2px; }
+  .week-mini .expect-mini-num { font-size: 0.9rem; overflow-wrap: normal; white-space: nowrap; }
+  .week-mini .expect-pill { padding: 1px 5px; gap: 3px; font-size: 0.68rem; justify-self: end; }
+}

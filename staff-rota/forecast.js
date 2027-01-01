@@ -627,41 +627,56 @@ function esc(value) {
 export function expectCardHtml({ iso, siteId, dayKey = "", people = 0, compact = false, actualsToday = "" }) {
   const model = expectModel({ iso, siteId, dayKey, people });
   if (!model) return "";
-  const dayLine = compact ? `<p class="expect-day">${esc(shortForecastDate(iso))}</p>` : "";
+  const dayText = shortForecastDate(iso);
+  const label = compact ? dayText : "Expected " + dayText;
+  const cls = "expect-mini" + (compact ? " week-mini" : " day-mini");
+  const attrs = ' data-expect="' + esc(siteId) + '" data-date="' + esc(iso) + '"';
   if (model.closed) {
-    return `<article class="expect-card closed${compact ? " compact" : ""}" data-expect="${esc(siteId)}" data-date="${esc(iso)}">
-      <p class="expect-kicker">Expected (forecast)</p>
-      ${dayLine}
-      <h4>Expected orders</h4>
-      <p class="expect-closed">${esc(model.closedText)}</p>
-    </article>`;
+    return '<details class="' + cls + ' closed"' + attrs + '>'
+      + '<summary class="expect-mini-sum"><span class="expect-mini-day">' + esc(label) + '</span>'
+      + '<span class="expect-mini-num">–</span><span class="expect-pill closed">Closed</span></summary>'
+      + '<div class="expect-mini-detail"><p class="expect-kicker">Expected (forecast)</p>'
+      + '<p><strong>' + esc(model.label) + " · " + esc(dayText) + '</strong></p>'
+      + '<p class="expect-closed">' + esc(model.closedText) + "</p></div></details>";
   }
   const parts = model.parts.length
-    ? `<p class="expect-parts">${model.parts.map(([name, count]) => `${esc(name)} ${esc(formatOrders(count))}`).join(" · ")}</p>`
+    ? '<p class="expect-parts">' + model.parts.map(([name, count]) => esc(name) + " " + esc(formatOrders(count))).join(" · ") + "</p>"
     : "";
   const role = siteId === "u4" ? "Unit 4 picking" : "Computer 1, Computer 2 and Packing";
   const who = model.people
-    ? `<p>${esc(`${model.people} ${model.people === 1 ? "person" : "people"} on ${role}`)} · about ${esc(model.eachText)} each</p>`
-    : `<p>No one on ${esc(role)} this day</p>`;
+    ? "<p>" + esc(model.people + " " + (model.people === 1 ? "person" : "people") + " on " + role) + " · about " + esc(model.eachText) + " each</p>"
+    : "<p>No one on " + esc(role) + " this day</p>";
   const flag = model.fits
-    ? `<p class="expect-ok">Fits before ${esc(model.finish)}</p>`
-    : `<p class="expect-bad">Needs more help · ${esc(model.extraText)} more staff time</p>`;
-  const carry = model.carry ? `<p class="expect-carry">${esc(model.carry)}</p>` : "";
-  return `<article class="expect-card${compact ? " compact" : ""}" data-expect="${esc(siteId)}" data-date="${esc(iso)}">
-    <p class="expect-kicker">Expected (forecast)</p>
-    ${dayLine}
-    ${(() => {
-      const act = actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : "";
-      const exp = `<h4>Expected orders</h4>
-    <p class="expect-orders">${esc(formatOrders(model.orders))}</p>
-    ${parts}`;
-      return act ? `<div class="expect-compare"><div class="expect-col">${exp}</div>${act}</div>` : exp;
-    })()}
-    ${carry}
-    <p>Pick + pack time needed: ${esc(model.hoursText)} staff time</p>
-    ${who}
-    ${flag}
-  </article>`;
+    ? '<p class="expect-ok">Fits before ' + esc(model.finish) + "</p>"
+    : '<p class="expect-bad">Needs more help · ' + esc(model.extraText) + " more staff time</p>";
+  const carry = model.carry ? '<p class="expect-carry">' + esc(model.carry) + "</p>" : "";
+  const act = actualsToday ? actualHtml({ iso, siteId, todayIso: actualsToday }) : "";
+  let actualShort = "";
+  if (act) {
+    const rec = ACTUALS && ACTUALS.days ? ACTUALS.days[iso] : null;
+    if (iso > actualsToday) actualShort = "Not started yet";
+    else if (rec && siteId === "u3" && (rec.u3ls != null || rec.u3ot != null)) {
+      const ls = rec.u3ls, ot = rec.u3ot;
+      const total = ls != null && ot != null ? actualNumber(ls + ot) : ls != null ? actualNumber(ls) + " + Others" : "–";
+      actualShort = total + (iso === actualsToday ? " done so far" : " done");
+    } else if (rec && siteId === "f2" && rec.f2 != null) {
+      actualShort = actualNumber(rec.f2) + (iso === actualsToday ? " done so far" : " done");
+    } else {
+      actualShort = iso === actualsToday || siteId === "f2" && rec ? "Not logged yet" : "Not logged";
+    }
+  }
+  const week = '<p><strong>' + esc(model.label) + " · " + esc(dayText) + "</strong></p>";
+  return '<details class="' + cls + '"' + attrs + '>'
+    + '<summary class="expect-mini-sum"><span class="expect-mini-day">' + esc(label) + '</span>'
+    + '<span class="expect-mini-num">' + esc(formatOrders(model.orders))
+    + (actualShort ? '<span class="expect-mini-actual"> / ' + esc(actualShort) + "</span>" : "")
+    + '</span><span class="expect-pill ' + (model.fits ? "fits" : "over") + '">' + (model.fits ? "Fits" : "Over") + "</span></summary>"
+    + '<div class="expect-mini-detail"><p class="expect-kicker">Expected (forecast)</p>' + week
+    + (act ? '<div class="expect-compare"><div class="expect-col"><h4>Expected orders</h4><p class="expect-orders">' + esc(formatOrders(model.orders)) + "</p>" + parts + "</div>" + act + "</div>"
+      : '<h4>Expected orders</h4><p class="expect-orders">' + esc(formatOrders(model.orders)) + "</p>" + parts)
+    + carry
+    + "<p>Pick + pack time needed: " + esc(model.hoursText) + " staff time</p>" + who + flag
+    + "</div></details>";
 }
 
 // Actual orders logged in the "New UK Warehouse Time 2025" Order count tab.
@@ -767,7 +782,7 @@ const TASK_FORECAST_CLOSED = {
 };
 
 // siteId "u3": Others + Unit 3 FBA. siteId "f2": F2&F3 FBA (no FBA log found, so no number).
-export function taskForecastHtml(iso, siteId) {
+function taskForecastFullHtml(iso, siteId) {
   if (siteId !== "u3" && siteId !== "f2") return "";
   const closed = TASK_FORECAST_CLOSED[iso];
   const day = TASK_FORECAST[iso];
@@ -803,4 +818,101 @@ export function taskForecastHtml(iso, siteId) {
     <p class="expect-parts">Others ${esc(formatOrders(day.others))} orders · FBA ${esc(formatOrders(day.fba))} orders</p>
     ${carry}
   </article>`;
+}
+
+export function taskForecastHtml(iso, siteId) {
+  const full = taskForecastFullHtml(iso, siteId);
+  if (!full) return "";
+  const title = full.match(/<h4>([\s\S]*?)<\/h4>/);
+  const parts = full.match(/<p class="expect-parts">([\s\S]*?)<\/p>/);
+  const closed = full.match(/<p class="expect-closed">([\s\S]*?)<\/p>/);
+  const inner = full.replace(/^<article[^>]*>/, "").replace(/<\/article>\s*$/, "");
+  const short = parts ? parts[1].replace(/ orders/g, "") : closed ? (full.includes('task-forecast"') && full.includes("No FBA order log") ? "No order log" : "Closed") : "";
+  return '<details class="expect-mini day-mini task-mini" data-task-forecast="' + esc(siteId) + '" data-date="' + esc(iso) + '">'
+    + '<summary class="expect-mini-sum"><span class="expect-mini-day">' + (title ? title[1] : "") + '</span>'
+    + '<span class="expect-mini-task">' + short + "</span></summary>"
+    + '<div class="expect-mini-detail">' + inner + "</div></details>";
+}
+
+if (typeof document !== "undefined") {
+  const place = (card) => {
+    const panel = card.querySelector(".expect-mini-detail");
+    if (!panel) return;
+    panel.style.left = "";
+    panel.style.right = "";
+    const rect = panel.getBoundingClientRect();
+    if (!rect.width) return;
+    let shift = 0;
+    if (rect.right > window.innerWidth - 8) shift = window.innerWidth - 8 - rect.right;
+    if (rect.left + shift < 8) shift = 8 - rect.left;
+    if (shift) {
+      panel.style.left = shift - 1 + "px";
+      panel.style.right = "auto";
+    }
+  };
+  document.addEventListener("toggle", (event) => {
+    const card = event.target;
+    if (!card || !card.matches || !card.matches("details.expect-mini") || !card.open) return;
+    for (const other of document.querySelectorAll("details.expect-mini[open]")) {
+      if (other !== card) other.open = false;
+    }
+    place(card);
+  }, true);
+  let hoverTimer = null;
+  let hovered = null;
+  const closeHover = () => {
+    if (hovered) {
+      if (hovered.dataset.hoverOpen) hovered.open = false;
+      delete hovered.dataset.hoverOpen;
+    }
+    hovered = null;
+  };
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType !== "mouse") return;
+    const card = event.target.closest && event.target.closest("details.expect-mini");
+    if (!card || card.contains(event.relatedTarget)) return;
+    clearTimeout(hoverTimer);
+    if (hovered && hovered !== card) closeHover();
+    hoverTimer = setTimeout(() => {
+      if (!card.isConnected || !card.matches(":hover")) return;
+      if (!card.open && !document.querySelector("details.expect-mini[open]")) {
+        card.dataset.hoverOpen = "1";
+        hovered = card;
+        card.open = true;
+      }
+    }, 180);
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType !== "mouse") return;
+    const card = event.target.closest && event.target.closest("details.expect-mini");
+    if (!card || card.contains(event.relatedTarget)) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(closeHover, 180);
+  });
+  document.addEventListener("click", (event) => {
+    const summary = event.target.closest && event.target.closest("details.expect-mini > summary");
+    if (!summary) return;
+    const card = summary.parentElement;
+    if (card.dataset.hoverOpen) {
+      event.preventDefault();
+      delete card.dataset.hoverOpen;
+      hovered = null;
+    }
+  });
+  document.addEventListener("click", (event) => {
+    for (const card of document.querySelectorAll("details.expect-mini[open]")) {
+      if (!card.contains(event.target)) card.open = false;
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    clearTimeout(hoverTimer);
+    for (const card of document.querySelectorAll("details.expect-mini[open]")) {
+      const focus = card.contains(document.activeElement);
+      card.open = false;
+      delete card.dataset.hoverOpen;
+      if (focus) card.querySelector("summary").focus();
+    }
+    hovered = null;
+  });
 }
