@@ -28,23 +28,23 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=orders1";
+} from "./parser.js?v=vendor1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=orders1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=vendor1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=orders1";
-import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=orders1";
-import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=orders1";
-import { setStaffButton } from "./offleave.js?v=orders1";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=orders1";
+import { rangeFromTab } from "./parser.js?v=vendor1";
+import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=vendor1";
+import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=vendor1";
+import { setStaffButton } from "./offleave.js?v=vendor1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=vendor1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=orders1";
-import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=orders1";
-import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=orders1";
-import { decorateHeader, setRecordingCheck } from "./header.js?v=orders1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=orders1";
+} from "./offleave.js?v=vendor1";
+import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=vendor1";
+import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=vendor1";
+import { decorateHeader, setRecordingCheck } from "./header.js?v=vendor1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=vendor1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };

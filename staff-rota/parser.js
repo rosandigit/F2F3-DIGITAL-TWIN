@@ -540,6 +540,7 @@ function hasReturnParcel(personName, week, dayKey) {
 
 // Unit 3 Vendor picking (weekly Monday task): grid row "Vendor picking" in Unit 3, or a PER PERSON line "U3 Vendor picking".
 function hasVendorPicking(personName, week, dayKey) {
+  if (noSundayVendor(dayIso(week, dayKey))) return false;
   return hasTaskNamed(personName, week, dayKey, (t) => /vendor\s*picking/i.test(t), (t) => /vendor\s*picking/i.test(t), "u3");
 }
 
@@ -1218,12 +1219,14 @@ export function dayTimeline(personName, week, dayKey) {
   const rows = baseDayTimeline(personName, week, dayKey);
   const result = hasMinusDoubtCount(personName, week, dayKey) ? withMinusDoubtCount(rows) : rows;
   if (noFridayReturnParcel(dayIso(week, dayKey))) return result.filter((row) => !/return\s*parcels?/i.test(String(row.label || "")));
+  if (noSundayVendor(dayIso(week, dayKey))) return result.filter((row) => !/\bFBA\b/i.test(String(row.label || "")) && !isVendorTask(row.label));
   return noSundayFba(dayIso(week, dayKey)) ? result.filter((row) => !/\bFBA\b/i.test(String(row.label || ""))) : result;
 }
 
 function morningGridNoteRaw(personName, lines, week, dayKey) {
   if (noFridayReturnParcel(dayIso(week, dayKey))) lines = (lines || []).filter((line) => !/return\s*parcels?/i.test(line));
   if (noSundayFba(dayIso(week, dayKey))) lines = (lines || []).map(withoutFbaLine).filter(Boolean);
+  if (noSundayVendor(dayIso(week, dayKey))) lines = (lines || []).filter((line) => !isVendorTask(line));
   if (dayKey === "sat" || wholeDayHoliday(week, dayKey)) return "";
   const half = isHalfDay(dayIso(week, dayKey));
   const siteIds = [];
@@ -1337,6 +1340,16 @@ export function withoutFbaLine(line) {
   return prefix + kept.join(" / ");
 }
 
+// Vendor is not done on Sundays at either site, from Sun 3 Jan 2027.
+export function noSundayVendor(iso) {
+  if (!iso || iso < "2027-01-03") return false;
+  return new Date(iso + "T00:00:00Z").getUTCDay() === 0;
+}
+
+export function isVendorTask(text) {
+  return /\bvendors?\b/i.test(String(text || "").replace(/\u200B/g, ""));
+}
+
 export function parseWeek(rows, tabName) {
   const range = rangeFromTab(tabName);
   const sites = [];
@@ -1404,6 +1417,23 @@ export function parseWeek(rows, tabName) {
         lines.push("U3 Others");
       }
       if (JSON.stringify(lines) !== JSON.stringify(old)) person.days[idx] = cellDay(day, lines.join("\n"));
+    });
+  }
+
+  for (const s of sites) {
+    for (const task of s.tasks) {
+      if (!isVendorTask(task.task)) continue;
+      task.days.forEach((day, idx) => {
+        if (noSundayVendor(day.iso) && !day.holiday) task.days[idx] = cellDay(day, "");
+      });
+    }
+  }
+  for (const person of people) {
+    person.days.forEach((day, idx) => {
+      if (!noSundayVendor(day.iso) || day.holiday) return;
+      const old = day.lines || [];
+      const lines = old.filter((line) => !isVendorTask(line));
+      if (lines.length !== old.length) person.days[idx] = cellDay(day, lines.join("\n"));
     });
   }
 

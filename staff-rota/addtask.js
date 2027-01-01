@@ -2,10 +2,10 @@
 // Saves go to the task sheet through the Apps Script web app (actions "addTask" / "deleteTask"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=orders1";
-import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=orders1";
-import { canEditRota, editWarnings } from "./edit.js?v=orders1";
-import { applyOffLeaveToWeek } from "./offleave.js?v=orders1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=vendor1";
+import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel, dayIso, noSundayVendor, isVendorTask } from "./parser.js?v=vendor1";
+import { canEditRota, editWarnings } from "./edit.js?v=vendor1";
+import { applyOffLeaveToWeek } from "./offleave.js?v=vendor1";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const MARK = "\u200B";
@@ -241,6 +241,7 @@ export function addTaskDialogHtml() {
       + '<label class="ol-field">Site <select id="addtask-site" ' + disabled + '><option value="u3" ' + (ui.siteId === "u3" ? "selected" : "") + '>Unit 3</option><option value="f2" ' + (ui.siteId === "f2" ? "selected" : "") + ">F2&amp;F3</option></select></label>"
       + scopeHtml
       + '<p class="addtask-label">People for each day (optional)</p>'
+      + (noSundayVendor(dayIso(ui.week, "sun")) ? '<p class="hint">Vendor tasks are not done on Sundays at Unit 3 or F2&amp;F3.</p>' : "")
       + '<div class="addtask-days">' + dayRows + "</div>"
       + password;
   }
@@ -321,6 +322,16 @@ async function save() {
   if (ui.mode === "add") {
     if (!task) { ui.error = "Enter a task name."; rerenderDialog(); return; }
     if (/^(off|leave|holiday.*)$/i.test(task)) { ui.error = "That task name cannot be used."; rerenderDialog(); return; }
+    if (isVendorTask(task)) {
+      const sunday = targetList().some((target) => noSundayVendor(dayIso(target.week, "sun")));
+      if (sunday && (ui.days.sun || []).length) {
+        ui.error = "Vendor is not done on Sundays. Remove the Sunday names, then save again.";
+        ui.stage = "edit";
+        ui.warnings = [];
+        rerenderDialog();
+        return;
+      }
+    }
   }
   if (ui.stage !== "confirm") {
     ui.warnings = ui.mode === "add" ? buildWarnings() : [];

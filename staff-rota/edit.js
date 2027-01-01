@@ -1,9 +1,9 @@
 // Admin-only editing of the names in the Week grid cells.
 // Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
-import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=orders1";
+import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=vendor1";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=orders1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine, noSundayVendor, isVendorTask } from "./parser.js?v=vendor1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -150,6 +150,7 @@ function personTasksOnDay(week, personName, dayKey) {
     for (const line of day?.lines || []) {
       if (/^(off|leave|holiday)/i.test(line.trim())) continue;
       const shown = noSundayFba(dayIso(week, dayKey)) ? withoutFbaLine(line) : line;
+      if (noSundayVendor(dayIso(week, dayKey)) && isVendorTask(shown)) continue;
       if (shown) result.push({ line: shown, sites: lineSites(shown) });
     }
     return { person, day, tasks: result };
@@ -175,6 +176,7 @@ export function editWarnings(week, siteId, taskName, dayKey, chosen) {
   for (const name of added) {
     const { person, day, tasks } = personTasksOnDay(week, name, dayKey);
     if (sundayFba) warnings.push(name + ": FBA is not done on Sundays.");
+    if (noSundayVendor(dayIso(week, dayKey)) && isVendorTask(taskName)) warnings.push(name + ": Vendor is not done on Sundays.");
     if (person) {
       const offKeys = dayOffInfo(person.dayOff).keys;
       const kind = day ? personDayKind(day, week, offKeys) : (offKeys.has(dayKey) ? "off" : "empty");
@@ -436,7 +438,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=orders1");
+  const { parseCsv } = await import("./parser.js?v=vendor1");
   return parseCsv(await response.text());
 }
 
@@ -501,6 +503,16 @@ async function saveNow() {
   if (!canEditRota(user)) { edit.status = "error"; edit.error = "Only admins can change names."; rerenderDialog(); return; }
   if (edit.support === false || finalWeekUnavailable()) { edit.status = "error"; edit.error = "Saving is not available yet."; rerenderDialog(); return; }
   const target = [...edit.selected];
+  if (noSundayVendor(dayIso(edit.week, edit.dayKey)) && isVendorTask(edit.task)) {
+    const current = [...(edit.saved || []), ...splitNames(edit.expected || "")].map(norm);
+    if (target.some((name) => !current.includes(norm(name)))) {
+      edit.status = "error";
+      edit.error = "Vendor is not done on Sundays. Remove the added Sunday names.";
+      finishWaiters();
+      rerenderDialog();
+      return;
+    }
+  }
   edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, target);
   const usedStored = !edit.askPassword && Boolean(storedAdminPassword(user.name));
   const typed = usedStored ? storedAdminPassword(user.name) : edit.password;

@@ -2,8 +2,8 @@
 // and leave. This module reads it, applies it to the loaded weeks for display, and (admins only)
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=orders1";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=orders1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=vendor1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=vendor1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];

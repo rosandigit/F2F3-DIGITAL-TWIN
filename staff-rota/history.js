@@ -1,7 +1,7 @@
 // Admin "Edit history": reads the "Rota edits" log through the Apps Script (GET action editHistory).
 // The admin's session password is used automatically; only the derived auth token is sent.
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=orders1";
+import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=vendor1";
 
 const ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 const PAGE = 20;
