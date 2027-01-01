@@ -1113,30 +1113,53 @@
     return a.explicit ? a.shelf : null;
   }
 
+  const expandedPallets = new Set();
+
   function palletEditor(c, p, a) {
     const split = a.pallets;
     if (a.pal <= 0) return '<div class="prow-none">Nothing left for pallet</div>';
+    const expanded = expandedPallets.has(c.id + "|" + p.s);
     const rows = split.map((x, i) => {
-      const type = x.kind ? `<span class="pill-type pill-${esc(x.kind)}">${esc(PAL_KIND[x.kind] || x.kind)}</span>` : "";
-      const palSug = a.pal > 0 && Number(x.n) > 0 ? palletSuggestHtml(c.id, String(x.id).trim(), x.kind) : "";
-      return `<div class="pal-edit-row">
-        <label class="pal-id-label">Pallet no. ${type}
+      const full = x.kind ? (PAL_KIND[x.kind] || x.kind) : "";
+      const short = x.kind === "uk" ? "UK" : x.kind === "euro" ? "EU" : full;
+      const type = x.kind ? `<span class="pill-type pill-${esc(x.kind)}" title="${esc(full)}">${esc(short)}</span>` : "";
+      let palSug = "";
+      if (Number(x.n) > 0 && palletSuggestText(c.id, String(x.id).trim(), x.kind)) {
+        const sug = DATA.palletSuggest[c.id][String(x.id).trim()];
+        if (sug && sug.loc) {
+          palSug = `<div class="pallet-suggest pal-hint" title="Suggestion only, not set in LEDSone">📍 Suggest: ${esc(sug.loc)}</div>`;
+        }
+      }
+      const hidden = i >= 2 && !expanded;
+      return `<div class="pal-edit-row${hidden ? " pal-collapsed" : ""}">
+        <label class="pal-id-label">
           <input type="text" class="step-in pal-id-input" data-pal="id" data-index="${i}"
-            value="${esc(x.id)}" maxlength="40" placeholder="e.g. P12 / F2-UK03"
+            value="${esc(x.id)}" maxlength="40" placeholder="Pallet no."
             autocapitalize="characters" autocomplete="off" spellcheck="false" list="palletChoices"
             aria-label="Pallet no. ${i + 1}">
         </label>
-        <label class="pal-count-label">Boxes
+        <span class="pal-type-cell">${type}</span>
+        <label class="pal-count-label">
           ${split.length === 1
             ? `<span class="pal-count-fixed">${a.pal}</span>`
             : `<input type="number" inputmode="numeric" pattern="[0-9]*" class="step-in pal-count-input"
                  data-pal="n" data-index="${i}" value="${x.n}" min="0" max="${a.pal}" aria-label="Boxes on pallet ${i + 1}">`}
         </label>
-        ${split.length > 1 ? `<button type="button" class="pal-remove" data-act="pal-remove" data-index="${i}" aria-label="Remove pallet ${i + 1}">×</button>` : ""}
+        ${split.length > 1 ? `<button type="button" class="pal-remove" data-act="pal-remove" data-index="${i}" aria-label="Remove pallet ${i + 1}">×</button>` : "<span></span>"}
         ${palSug}
       </div>`;
     }).join("");
-    return rows + palletEditNote(p, a) +
+    let toggle = "";
+    if (split.length > 2) {
+      const rest = split.slice(2);
+      const boxes = rest.reduce((n, x) => n + Number(x.n || 0), 0);
+      const label = expanded
+        ? "Show fewer pallets ▴"
+        : `+ ${rest.length} more ${rest.length === 1 ? "pallet" : "pallets"} (total ${boxes} ${boxes === 1 ? "box" : "boxes"})`;
+      toggle = `<button type="button" class="pal-toggle" data-act="pal-toggle" aria-expanded="${expanded ? "true" : "false"}">${label}</button>`;
+    }
+    const header = `<div class="pal-edit-header" aria-hidden="true"><span>Pallet no.</span><span></span><span class="pal-head-boxes">Boxes</span><span></span></div>`;
+    return header + rows + toggle + palletEditNote(p, a) +
       `<button type="button" class="pal-add" data-act="pal-add" ${a.pal < 2 ? "disabled" : ""}>+ Add pallet</button>`;
   }
 
@@ -1678,6 +1701,13 @@
       const oldNote = keep.querySelector(".pal-edit-note");
       const newNote = target.querySelector(".pal-edit-note");
       if (oldNote && newNote) oldNote.replaceWith(newNote);
+      const oldToggle = keep.querySelector(".pal-toggle");
+      const newToggle = target.querySelector(".pal-toggle");
+      if (oldToggle && newToggle) oldToggle.replaceWith(newToggle);
+      [...keep.querySelectorAll(".pal-type-cell")].forEach((cell, i) => {
+        const next = target.querySelectorAll(".pal-type-cell")[i];
+        if (next && cell.innerHTML !== next.innerHTML) cell.innerHTML = next.innerHTML;
+      });
     }
     card.className = fresh.className;
     card.dataset.sig = fresh.dataset.sig;
@@ -1953,9 +1983,25 @@
         setAlloc(p, p.u3, null, true);
       }
     }
+    else if (act === "pal-toggle") {
+      const key = c.id + "|" + p.s;
+      const open = !expandedPallets.has(key);
+      if (open) expandedPallets.add(key);
+      else expandedPallets.delete(key);
+      const fresh = productCard(c, p);
+      const rows = [...card.querySelectorAll(".pal-edit-row")];
+      const freshRows = [...fresh.querySelectorAll(".pal-edit-row")];
+      rows.forEach((row, i) => {
+        if (freshRows[i]) row.classList.toggle("pal-collapsed", freshRows[i].classList.contains("pal-collapsed"));
+      });
+      const freshToggle = fresh.querySelector(".pal-toggle");
+      if (freshToggle) btn.replaceWith(freshToggle);
+      return;
+    }
     else if (act === "pal-add") {
       const rows = editablePallets(a);
       if (!rows.length || rows.length >= 20) return;
+      if (rows.length >= 2) expandedPallets.add(c.id + "|" + p.s);
       const sum = rows.reduce((t, r) => t + r.n, 0);
       let n = Math.max(0, a.pal - sum);
       if (!n) {
@@ -2448,7 +2494,7 @@
 
   async function loadData() {
     try {
-      const res = await fetch("./data.json?v=20261231-1436", { cache: "no-cache" });
+      const res = await fetch("./data.json?v=20270101-1000", { cache: "no-cache" });
       if (!res.ok) throw new Error("Could not load pallet data (HTTP " + res.status + ")");
       const payload = await res.json();
       startApp(payload);
@@ -2461,7 +2507,7 @@
   }
 
   // GitHub Pages can cache index.html; check for a newer version without using that cache.
-  const PAGE_VERSION = "20261231-1436";
+  const PAGE_VERSION = "20270101-1000";
   let checkingVersion = false;
   async function checkVersion() {
     if (checkingVersion) return;

@@ -632,3 +632,65 @@ html { scroll-padding-top: 60px; }
 .u3-confirm-btn { min-height: 44px; flex: 1 1 150px; padding: 7px 10px; border-radius: 9px; border: 1px solid #6d28d9; background: #6d28d9; color: #fff; font-size: 13px; font-weight: 700; }
 .u3-confirmed { color: #166534; font-weight: 700; }
 .full-ok.u3-plan-only { background: #f8fafc; color: #64748b; border: 1.5px dashed #cbd5e1; font-size: 14px; }
+
+/* Compact refill and F2F3 pallet sections in Products */
+.pcard .prow-sh, .pcard .prow-pl { padding: 5px 6px; gap: 4px; border-radius: 9px; }
+.pcard .prow-sh .chip, .pcard .prow-pl .chip { padding: 2px 7px; font-size: 12px; line-height: 1.3; }
+.pcard .prow-sh .shelf-stock { padding: 4px 6px; font-size: 12.5px; line-height: 1.25; border-radius: 6px; }
+.pcard .prow-sh .shelf-stock-row + .shelf-stock-row { margin-top: 3px; padding-top: 3px; }
+.pcard .prow-sh .stock-line { gap: 0 8px; }
+.pcard .prow-sh .stock-asof { margin-top: 0; font-size: 11px; }
+.pcard .prow-sh .shelf-suggest { margin-top: 0; padding: 4px 6px; font-size: 12px; line-height: 1.25; }
+.pcard .prow-sh .suggest-reason { margin-top: 0; }
+.pcard .prow-sh .stepper { gap: 4px; }
+.pcard .prow-sh .step-btn { flex-basis: 44px; min-height: 36px; height: 36px; padding: 0; font-size: 22px; border-radius: 7px; }
+.pcard .prow-sh .step-in { min-height: 36px; height: 36px; padding: 0 6px; font-size: 16px; border-radius: 7px; }
+
+.pcard .pal-edit-header, .pcard .pal-edit-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 28px 54px 36px;
+  align-items: center; column-gap: 5px; row-gap: 1px; margin: 0; min-width: 0;
+}
+.pcard .pal-edit-row.pal-collapsed { display: none; }
+.pcard .pal-edit-header { font-size: 11px; line-height: 14px; font-weight: 700; color: #475569; margin-bottom: -1px; }
+.pcard .pal-head-boxes { text-align: center; }
+.pcard .pal-id-label, .pcard .pal-count-label { display: block; min-width: 0; width: 100%; margin: 0; padding: 0; }
+.pcard .pal-type-cell { display: flex; align-items: center; justify-content: center; }
+.pcard .prow-pl .pal-type-cell .pill-type {
+  display: inline-flex; align-items: center; justify-content: center; padding: 1px 4px;
+  margin: 0; font-size: 10px; line-height: 15px; border-radius: 4px; letter-spacing: 0;
+  white-space: nowrap; text-transform: none;
+}
+.pcard .prow-pl .pal-id-input, .pcard .prow-pl .pal-count-input {
+  display: block; width: 100%; min-width: 0; height: 36px; min-height: 36px;
+  margin: 0; padding: 0 6px; border-width: 1px; border-radius: 7px;
+  font-size: 14px; font-weight: 700; line-height: 1.2;
+}
+.pcard .prow-pl .pal-count-input { padding: 0 2px; text-align: center; }
+.pcard .prow-pl .pal-id-input::placeholder { font-size: 13px; }
+.pcard .prow-pl .pal-count-fixed { min-height: 36px; height: 36px; font-size: 14px; border-radius: 7px; }
+.pcard .prow-pl .pal-remove {
+  width: 36px; height: 36px; min-height: 36px; margin: 0; padding: 0;
+  font-size: 20px; line-height: 1; border-width: 1px; border-radius: 7px;
+}
+.pcard .prow-pl .pal-edit-row .pal-hint {
+  grid-column: 1 / -1; margin: 0; padding: 0 2px; border: 0; background: none;
+  color: #047857; font-size: 11px; line-height: 15px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pcard .prow-pl .pal-toggle, .pcard .prow-pl .pal-add {
+  width: 100%; min-height: 36px; margin: 0; padding: 3px 6px;
+  border-radius: 7px; font-size: 12.5px; font-weight: 700; line-height: 1.2;
+}
+.pcard .prow-pl .pal-toggle { border: 1px solid #bfdbfe; background: #dbeafe; color: #1d4ed8; }
+.pcard .prow-pl .pal-edit-note { font-size: 12px; line-height: 1.25; }
+.pcard .prow-pl .pal-edit-note .ploc { font-size: 12px; }
+.pcard .prow-pl .pal-warning { margin-bottom: 2px; }
+@media (max-width: 600px) {
+  .pcard .pal-edit-header, .pcard .pal-edit-row { grid-template-columns: minmax(0, 1fr) 28px 58px 40px; }
+  .pcard .prow-pl .pal-remove { width: 40px; }
+  .pcard .prow-pl .pal-id-input, .pcard .prow-pl .pal-count-input { font-size: 16px; }
+}
+@media (min-width: 601px) {
+  .pcard .pal-edit-header, .pcard .pal-edit-row { grid-template-columns: minmax(0, 180px) 28px 60px 36px; justify-content: start; }
+  .pcard .prow-pl .pal-edit-row .pal-hint { grid-column: 1 / -1; }
+}
