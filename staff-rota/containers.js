@@ -3,8 +3,8 @@
 // The list is read from the "Containers" tab (gviz CSV, headers=0). Saves go to the Apps Script
 // (containerSave / containerDelete), which fills the week's existing Delivery planning / unloading rows.
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { parseCsv, rangeFromTab } from "./parser.js?v=containers1";
-import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=containers1";
+import { parseCsv, rangeFromTab } from "./parser.js?v=autosave1";
+import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=autosave1";
 
 export const CONTAINERS_TAB = "Containers";
 const ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];

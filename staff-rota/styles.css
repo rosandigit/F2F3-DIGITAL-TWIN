@@ -765,3 +765,9 @@ td.clash { background: #fff1f0; box-shadow: inset 0 0 0 2px #d9534f; }
 /* Header buttons wrap on phones (Containers and Edit history added) */
 .bar { flex-wrap: wrap; }
 .bar-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+.edit-leave-flag { color: #8a4b00; font-weight: 700; }
+.edit-leave-note { color: #8a4b00; font-weight: 700; }
+.edit-status { min-height: 1.3em; margin: 8px 0 0; font-weight: 700; color: var(--muted, #5b6672); }
+.edit-status.edit-ok { color: #0f6b4f; }
+.edit-status.edit-error { color: #a3261d; }

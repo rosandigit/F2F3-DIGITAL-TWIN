@@ -2,8 +2,8 @@
 // and leave. This module reads it, applies it to the loaded weeks for display, and (admins only)
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=containers1";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=containers1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=autosave1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=autosave1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
@@ -259,6 +259,9 @@ const ui = {
   stage: "edit", // edit | saving
   error: "",
   message: "",
+  weeklyStatus: "",
+  savedDays: [],
+  savedFrom: "",
   clashes: null,
   weeks: [],
 };
@@ -401,6 +404,13 @@ function saveButtonsHtml(disabled, action) {
     + '<button type="button" class="edit-save" data-ol="' + action + '" ' + (disabled || blocked ? "disabled" : "") + ">" + (ui.stage === "saving" ? "Saving…" : blocked ? "Save (not available yet)" : "Save") + "</button></div>";
 }
 
+function weeklyStatusHtml() {
+  const st = ui.weeklyStatus;
+  const text = st === "pending" || st === "saving" ? "Saving…" : st === "saved" ? "Saved" : st === "error" ? "" : "Changes save automatically.";
+  return '<p class="edit-status ' + (st === "saved" ? "edit-ok" : "") + '" role="status" aria-live="polite">' + esc(text) + "</p>"
+    + (st === "error" ? '<p><button type="button" class="ol-small" data-ol="weekly-retry">Retry</button></p>' : "");
+}
+
 function weeklyFormHtml(disabled) {
   const boxes = PICK_DAYS.map((k) => '<label class="edit-name"><input type="checkbox" data-ol-day="' + k + '" ' + (ui.days.includes(k) ? "checked" : "") + " " + disabled + "> " + FULL[k] + "</label>").join("");
   return '<div class="ol-form"><h4>Change weekly off: ' + esc(ui.person) + "</h4>"
@@ -409,7 +419,8 @@ function weeklyFormHtml(disabled) {
     + '<p class="hint">Tick every weekly day off. Leave all unticked for no weekly off (Saturday stays off).</p>'
     + '<label class="ol-field">From date <input type="date" id="ol-from" value="' + esc(ui.from) + '" ' + disabled + "></label>"
     + passwordHtml(disabled)
-    + saveButtonsHtml(disabled, "weekly-save")
+    + weeklyStatusHtml()
+    + '<div class="edit-actions"><button type="button" class="edit-cancel" data-ol="form-cancel">Done</button></div>'
     + "</div>";
 }
 
@@ -493,10 +504,103 @@ function signature() {
   return JSON.stringify([data.weekly.map((w) => [w.name, w.days.join(","), w.from]), data.leave.map((l) => [l.name, l.from, l.to, l.note])]);
 }
 
-async function save(body, expect, names, notBefore) {
+
+const WEEKLY_AUTOSAVE_MS = 900;
+let weeklyTimer = null;
+let weeklySaving = false;
+let weeklyAgain = false;
+let weeklyWaiters = [];
+
+function weeklyKey(days, from) {
+  return DAYS.filter((k) => (days || []).includes(k)).join(",") + "|" + String(from || "");
+}
+
+function weeklyChanged() {
+  return ui.mode === "weekly" && weeklyKey(ui.days, ui.from) !== weeklyKey(ui.savedDays, ui.savedFrom);
+}
+
+function scheduleWeeklySave() {
+  if (ui.mode !== "weekly") return;
+  clearTimeout(weeklyTimer);
+  if (!weeklyChanged()) {
+    weeklyTimer = null;
+    if (ui.weeklyStatus === "pending") ui.weeklyStatus = "";
+    rerenderPanel();
+    finishWeeklyWaiters();
+    return;
+  }
+  ui.weeklyStatus = "pending";
+  ui.error = "";
+  rerenderPanel();
+  weeklyTimer = setTimeout(() => { weeklyTimer = null; runWeeklySave(); }, WEEKLY_AUTOSAVE_MS);
+}
+
+async function runWeeklySave() {
+  if (weeklySaving) { weeklyAgain = true; return; }
+  if (!weeklyChanged()) { finishWeeklyWaiters(); return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ui.from)) {
+    ui.weeklyStatus = "error";
+    ui.error = "Choose a from date.";
+    rerenderPanel();
+    finishWeeklyWaiters();
+    return;
+  }
+  weeklySaving = true;
+  const days = DAYS.filter((k) => ui.days.includes(k));
+  const person = ui.person;
+  const from = ui.from;
+  ui.weeklyStatus = "saving";
+  try {
+    await save({ op: "weeklyOff", name: person, days, from },
+      () => { const d = weeklyOffOn(person, from); return Boolean(d) && d.join(",") === days.join(","); },
+      [person], from, true);
+  } finally {
+    weeklySaving = false;
+  }
+  if (ui.weeklyStatus === "saved") {
+    ui.savedDays = [...days];
+    ui.savedFrom = from;
+  }
+  if (weeklyAgain) {
+    weeklyAgain = false;
+    if (weeklyChanged() && ui.weeklyStatus !== "error") { await runWeeklySave(); return; }
+  }
+  finishWeeklyWaiters();
+}
+
+function finishWeeklyWaiters() {
+  const list = weeklyWaiters;
+  weeklyWaiters = [];
+  list.forEach((fn) => fn());
+}
+
+function flushWeeklySave() {
+  clearTimeout(weeklyTimer);
+  weeklyTimer = null;
+  if (!weeklySaving && !weeklyChanged()) return Promise.resolve();
+  if (ui.weeklyStatus === "error" && !weeklySaving) return Promise.resolve();
+  return new Promise((resolve) => {
+    weeklyWaiters.push(resolve);
+    runWeeklySave();
+  });
+}
+
+if (typeof document !== "undefined") {
+  const onWeeklyInput = (event) => {
+    const el = event.target;
+    if (!el || ui.mode !== "weekly") return;
+    if (!(el.matches && (el.matches("[data-ol-day]") || el.id === "ol-from"))) return;
+    if (event.type === "change" && el.id === "ol-from" && !el.value) return;
+    readForm();
+    scheduleWeeklySave();
+  };
+  document.addEventListener("change", onWeeklyInput);
+}
+
+async function save(body, expect, names, notBefore, keepOpen = false) {
   const user = currentUser();
-  if (!canEditOffLeave(user)) { ui.error = "Only admins can change offs and leave."; rerenderPanel(); return; }
-  if (ui.support === false) { ui.error = "Saving is not available yet."; rerenderPanel(); return; }
+  if (!canEditOffLeave(user)) { ui.error = "Only admins can change offs and leave."; if (keepOpen) ui.weeklyStatus = "error"; rerenderPanel(); return; }
+  if (ui.support === false) { ui.error = "Saving is not available yet."; if (keepOpen) ui.weeklyStatus = "error"; rerenderPanel(); return; }
   let usedStored = !ui.askPassword && Boolean(storedAdminPassword(user.name));
   const typed = usedStored ? storedAdminPassword(user.name) : ui.password;
   const auth = await adminAuth(user.name, typed);
@@ -504,7 +608,8 @@ async function save(body, expect, names, notBefore) {
     if (usedStored) forgetAdminPassword();
     ui.askPassword = true;
     ui.password = "";
-    ui.error = usedStored ? "Your saved password was not accepted. Enter your password again." : "Wrong password.";
+    ui.error = usedStored ? "Your saved password was not accepted. Enter your password again." : (typed ? "Wrong password." : "Enter your password, then tap Retry.");
+    if (keepOpen) ui.weeklyStatus = "error";
     rerenderPanel();
     return;
   }
@@ -526,6 +631,7 @@ async function save(body, expect, names, notBefore) {
   } catch {
     ui.stage = "edit";
     ui.error = "Could not reach the sheet. Check the internet and try again.";
+    if (keepOpen) ui.weeklyStatus = "error";
     rerenderPanel();
     return;
   }
@@ -538,11 +644,13 @@ async function save(body, expect, names, notBefore) {
   ui.stage = "edit";
   ui.password = "";
   if (ok) {
-    ui.mode = "";
-    ui.message = "Saved to the task sheet.";
+    if (!keepOpen) ui.mode = "";
+    ui.message = keepOpen ? "" : "Saved to the task sheet.";
+    if (keepOpen) ui.weeklyStatus = "saved";
     await reloadPage();
     ui.clashes = computeClashes(names, notBefore);
   } else {
+    if (keepOpen) ui.weeklyStatus = "error";
     ui.error = ui.support === false ? "Saving is not available yet." : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
     if (usedStored && ui.support !== false) {
       forgetAdminPassword();
@@ -558,6 +666,9 @@ export async function handleOffLeaveAction(button) {
   if (action === "offleave-open") { openPanel(); return true; }
   if (!ui.open) return false;
   if (action === "close") {
+    readForm();
+    await flushWeeklySave();
+    if (weeklyChanged() && ui.weeklyStatus === "error") { rerenderPanel(); return true; }
     const saved = Boolean(ui.message);
     ui.open = false;
     rerenderPanel();
@@ -569,10 +680,13 @@ export async function handleOffLeaveAction(button) {
   const rowOf = () => (data?.leave || []).find((l) => String(l.row) === String(button.dataset.row)) || null;
   if (action === "weekly") {
     ui.mode = "weekly";
+    ui.weeklyStatus = "";
     ui.person = button.dataset.name;
     const from = nextMondayIso(todayIso());
     ui.from = from;
     ui.days = [...(weeklyOffOn(ui.person, from) || [])];
+    ui.savedDays = [...ui.days];
+    ui.savedFrom = from;
     ui.error = ""; ui.message = ""; ui.clashes = null;
   } else if (action === "leave-add") {
     Object.assign(ui, { mode: "leave", leaveOriginal: null, leaveName: staffNames()[0] || "", leaveFrom: "", leaveTo: "", leaveNote: "", error: "", message: "", clashes: null });
@@ -585,8 +699,16 @@ export async function handleOffLeaveAction(button) {
     if (!l) return true;
     Object.assign(ui, { mode: "leave-delete", leaveOriginal: { name: l.name, from: l.from, to: l.to }, error: "", message: "", clashes: null });
   } else if (action === "form-cancel") {
+    await flushWeeklySave();
+    if (weeklyChanged() && ui.weeklyStatus === "error") { rerenderPanel(); return true; }
     ui.mode = "";
     ui.error = "";
+    ui.weeklyStatus = "";
+  } else if (action === "weekly-retry") {
+    ui.error = "";
+    ui.weeklyStatus = "pending";
+    await runWeeklySave();
+    return true;
   } else if (action === "weekly-save") {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ui.from)) { ui.error = "Choose a from date."; rerenderPanel(); return true; }
     const days = DAYS.filter((k) => ui.days.includes(k));

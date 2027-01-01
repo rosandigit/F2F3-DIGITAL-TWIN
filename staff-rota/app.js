@@ -28,22 +28,22 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=containers1";
+} from "./parser.js?v=autosave1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=containers1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=autosave1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=containers1";
-import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=containers1";
-import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=containers1";
-import { setStaffButton } from "./offleave.js?v=containers1";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=containers1";
+import { rangeFromTab } from "./parser.js?v=autosave1";
+import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=autosave1";
+import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=autosave1";
+import { setStaffButton } from "./offleave.js?v=autosave1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=autosave1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=containers1";
-import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=containers1";
-import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=containers1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=containers1";
+} from "./offleave.js?v=autosave1";
+import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=autosave1";
+import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=autosave1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=autosave1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -194,7 +194,7 @@ app.addEventListener("click", (event) => {
     if (!canEditRota(login.user) || !week) return;
     if (openEdit({ week, siteId: button.dataset.site, task: button.dataset.task, dayKey: button.dataset.day })) renderEditDialog();
     return;
-  } else if (action === "rota-edit-save" || action === "rota-edit-cancel") {
+  } else if (action === "rota-edit-save" || action === "rota-edit-cancel" || action === "rota-edit-retry") {
     handleEditAction(action);
     return;
   }

@@ -1,9 +1,9 @@
 // Admin-only editing of the names in the Week grid cells.
 // Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
-import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=containers1";
+import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=autosave1";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=containers1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=autosave1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -21,6 +21,11 @@ const edit = {
   message: "",
   error: "",
   support: null, // null unknown, true, false
+  saved: [],
+  savedRaw: "",
+  status: "",
+  dirtyReload: false,
+  leaveFlags: [],
 };
 
 function esc(value) {
@@ -200,15 +205,43 @@ function nameChoices(week, current) {
   return out.sort((a, b) => a.localeCompare(b));
 }
 
+// Names written in a cell, also when the cell mixes a name with a LEAVE/OFF line.
+function cellAssignees(cell) {
+  if (!cell) return [];
+  const out = [];
+  const add = (n) => { if (n && !out.some((x) => norm(x) === norm(n))) out.push(n); };
+  (cell.names || []).forEach(add);
+  for (const line of String(cell.raw || "").split(/\n+/)) splitNames(line).forEach(add);
+  return out;
+}
+
+function leaveFlagged(week, dayKey, names) {
+  return names.filter((name) => {
+    const person = (week.people || []).find((p) => norm(p.name) === norm(name));
+    const pd = person && person.days ? person.days.find((d) => d.key === dayKey) : null;
+    return Boolean(pd && (pd.clash === "leave" || pd.clash === "off" || pd.leave || pd.off));
+  }).map((name) => {
+    const person = (week.people || []).find((p) => norm(p.name) === norm(name));
+    const pd = person && person.days ? person.days.find((d) => d.key === dayKey) : null;
+    const leave = pd && (pd.clash === "leave" || pd.leave);
+    return name + (leave ? " is on leave" : " is off") + " on this day";
+  });
+}
 export function openEdit({ week, siteId, task, dayKey }) {
   const taskObj = taskOf(week, siteId, task);
   const cell = cellOf(taskObj, dayKey);
   if (!taskObj || !cell) return false;
+  clearTimeout(saveTimer);
+  const current = cellAssignees(cell);
   Object.assign(edit, {
     open: true, week, siteId, task: taskObj.task, dayKey,
     expected: cell.raw || "",
-    selected: [...(cell.names || [])],
+    selected: [...current],
+    saved: [...current],
+    savedRaw: cell.raw || "",
     password: "", askPassword: false, warnings: [], stage: "edit", message: "", error: "",
+    status: "", dirtyReload: false,
+    leaveFlags: leaveFlagged(week, dayKey, current),
   });
   checkSupport();
   return true;
@@ -263,39 +296,99 @@ export function editDialogHtml() {
   if (!edit.open) return "";
   const week = edit.week;
   const siteLabel = edit.siteId === "u3" ? "Unit 3" : "F2&F3";
-  const choices = nameChoices(week, edit.selected);
-  const boxes = choices.map((name) => `<label class="edit-name"><input type="checkbox" data-edit-name="${esc(name)}" ${edit.selected.some((s) => norm(s) === norm(name)) ? "checked" : ""} ${edit.stage === "saving" ? "disabled" : ""}> ${esc(name)}</label>`).join("");
+  const choices = nameChoices(week, [...edit.selected, ...edit.saved]);
+  const boxes = choices.map((name) => {
+    const on = edit.selected.some((s) => norm(s) === norm(name));
+    const flag = edit.leaveFlags.find((f) => norm(f.split(" is ")[0]) === norm(name));
+    return '<label class="edit-name"><input type="checkbox" data-edit-name="' + esc(name) + '" ' + (on ? "checked" : "") + '> ' + esc(name) + (flag ? ' <small class="edit-leave-flag">(' + esc(flag.slice(name.length + 1)) + ')</small>' : "") + "</label>";
+  }).join("");
   const warn = edit.warnings.length
-    ? `<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>${edit.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
+    ? '<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>' + edit.warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + "</ul></div>"
     : "";
   const support = edit.support === false || finalWeekUnavailable()
-    ? `<p class="edit-note">Saving is not available yet. The saved changes need a one-time update of the rota's Google Apps Script.</p>`
+    ? '<p class="edit-note">Saving is not available yet. The saved changes need a one-time update of the rota\'s Google Apps Script.</p>'
     : "";
-  const saveLabel = edit.stage === "confirm" ? "Save anyway" : "Save";
-  return `<div class="edit-backdrop" data-edit-backdrop>
-    <div class="edit-dialog" role="dialog" aria-modal="true" aria-label="Change names">
-      <h3>Change names</h3>
-      <p class="edit-where">${esc(siteLabel)} · ${esc(edit.task)} · ${esc(dayLabel(week, edit.dayKey))}</p>
-      <p class="edit-current">Now: ${esc(edit.expected || "(empty)")}</p>
-      <div class="edit-names">${boxes}</div>
-      <p class="hint">Tick everyone who should do this task. Untick all to leave it empty.</p>
-      ${passwordFieldHtml()}
-      ${warn}
-      ${support}
-      ${edit.error ? `<p class="edit-error" role="alert">${esc(edit.error)}</p>` : ""}
-      ${edit.message ? `<p class="edit-ok" role="status">${esc(edit.message)}</p>` : ""}
-      <div class="edit-actions">
-        <button type="button" class="edit-cancel" data-action="rota-edit-cancel">${edit.message ? "Close" : "Cancel"}</button>
-        ${edit.message ? "" : `<button type="button" class="edit-save" data-action="rota-edit-save" ${edit.stage === "saving" || edit.support === false || finalWeekUnavailable() ? "disabled" : ""}>${edit.stage === "saving" ? "Saving…" : saveLabel}</button>`}
-      </div>
-    </div>
-  </div>`;
+  const statusText = edit.status === "pending" || edit.status === "saving" ? "Saving…"
+    : edit.status === "saved" ? "Saved"
+    : edit.status === "error" ? "" : "Changes save automatically.";
+  return '<div class="edit-backdrop" data-edit-backdrop>'
+    + '<div class="edit-dialog" role="dialog" aria-modal="true" aria-label="Change names">'
+    + "<h3>Change names</h3>"
+    + '<p class="edit-where">' + esc(siteLabel) + " · " + esc(edit.task) + " · " + esc(dayLabel(week, edit.dayKey)) + "</p>"
+    + '<p class="edit-current">Now: ' + esc(edit.savedRaw || "(empty)") + "</p>"
+    + (edit.leaveFlags.length ? '<p class="edit-note edit-leave-note">⚠ ' + esc(edit.leaveFlags.join("; ")) + ". They stay ticked unless you untick them.</p>" : "")
+    + '<div class="edit-names">' + boxes + "</div>"
+    + '<p class="hint">Tick everyone who should do this task. Untick all to leave it empty.</p>'
+    + passwordFieldHtml()
+    + warn
+    + support
+    + '<p class="edit-status ' + (edit.status === "error" ? "edit-error" : edit.status === "saved" ? "edit-ok" : "") + '" role="status" aria-live="polite">' + esc(statusText) + "</p>"
+    + (edit.error ? '<p class="edit-error" role="alert">' + esc(edit.error) + (edit.status === "error" ? ' <button type="button" class="ol-small" data-action="rota-edit-retry">Retry</button>' : "") + "</p>" : "")
+    + '<div class="edit-actions"><button type="button" class="edit-cancel" data-action="rota-edit-cancel">Close</button></div>'
+    + "</div></div>";
 }
-
 function passwordFieldHtml() {
   const user = currentUser();
   if (user && !edit.askPassword && storedAdminPassword(user.name)) return "";
   return `<label class="edit-pass">Your password <input type="password" id="edit-password" autocomplete="current-password" value="${esc(edit.password)}" ${edit.stage === "saving" ? "disabled" : ""}></label>`;
+}
+
+
+function sameSelection(a, b) {
+  const x = (a || []).map(norm).sort();
+  const y = (b || []).map(norm).sort();
+  return JSON.stringify(x) === JSON.stringify(y);
+}
+
+const AUTOSAVE_MS = 900;
+let saveTimer = null;
+let saving = false;
+let saveAgain = false;
+let closeWaiters = [];
+
+function scheduleAutoSave() {
+  if (!edit.open) return;
+  clearTimeout(saveTimer);
+  if (sameSelection(edit.selected, edit.saved)) {
+    saveTimer = null;
+    if (edit.status === "pending" || edit.status === "error") { edit.status = ""; edit.error = ""; }
+    rerenderDialog();
+    return;
+  }
+  edit.status = "pending";
+  if (edit.error && edit.status !== "error") edit.error = "";
+  edit.error = "";
+  rerenderDialog();
+  saveTimer = setTimeout(() => { saveTimer = null; runAutoSave(); }, AUTOSAVE_MS);
+}
+
+async function runAutoSave() {
+  if (saving) { saveAgain = true; return; }
+  if (sameSelection(edit.selected, edit.saved)) { finishWaiters(); return; }
+  saving = true;
+  try { await saveNow(); } finally { saving = false; }
+  if (saveAgain) {
+    saveAgain = false;
+    if (!sameSelection(edit.selected, edit.saved) && edit.status !== "error") { await runAutoSave(); return; }
+  }
+  finishWaiters();
+}
+
+function finishWaiters() {
+  const list = closeWaiters;
+  closeWaiters = [];
+  list.forEach((fn) => fn());
+}
+
+export function flushEditSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!saving && sameSelection(edit.selected, edit.saved)) return Promise.resolve();
+  if (edit.status === "error" && !saving) return Promise.resolve();
+  return new Promise((resolve) => {
+    closeWaiters.push(resolve);
+    runAutoSave();
+  });
 }
 
 function readDialogInputs() {
@@ -316,10 +409,10 @@ async function adminAuth(admin, password) {
 
 async function fetchWeekRows(tab) {
   const { SHEET_ID } = await import("./config.js?v=audio");
-  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
+  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=containers1");
+  const { parseCsv } = await import("./parser.js?v=autosave1");
   return parseCsv(await response.text());
 }
 
@@ -356,102 +449,116 @@ function sameNames(a, b) {
 
 export async function handleEditAction(action) {
   if (action === "rota-edit-cancel") {
-    const saved = Boolean(edit.message);
+    readDialogInputs();
+    await flushEditSave();
+    if (!sameSelection(edit.selected, edit.saved) && edit.status === "error") { rerenderDialog(); return true; }
+    const reload = edit.dirtyReload;
     edit.open = false;
-    if (saved) await afterSave();
+    clearTimeout(saveTimer);
+    if (reload) await afterSave();
     else rerenderDialog();
     return true;
   }
-  if (action !== "rota-edit-save") return false;
-  readDialogInputs();
-  const user = currentUser();
-  if (!canEditRota(user)) { edit.error = "Only admins can change names."; rerenderDialog(); return true; }
-  if (edit.support === false || finalWeekUnavailable()) { edit.error = "Saving is not available yet."; rerenderDialog(); return true; }
-  if (edit.stage !== "confirm") {
-    edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, edit.selected);
-    if (edit.warnings.length) {
-      edit.stage = "confirm";
-      edit.error = "";
-      rerenderDialog();
-      return true;
-    }
+  if (action === "rota-edit-retry") {
+    readDialogInputs();
+    edit.error = "";
+    edit.status = "pending";
+    rerenderDialog();
+    await runAutoSave();
+    return true;
   }
-  let usedStored = !edit.askPassword && Boolean(storedAdminPassword(user.name));
+  return false;
+}
+
+async function saveNow() {
+  const user = currentUser();
+  if (!canEditRota(user)) { edit.status = "error"; edit.error = "Only admins can change names."; rerenderDialog(); return; }
+  if (edit.support === false || finalWeekUnavailable()) { edit.status = "error"; edit.error = "Saving is not available yet."; rerenderDialog(); return; }
+  const target = [...edit.selected];
+  edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, target);
+  const usedStored = !edit.askPassword && Boolean(storedAdminPassword(user.name));
   const typed = usedStored ? storedAdminPassword(user.name) : edit.password;
+  if (!typed) {
+    edit.status = "error";
+    edit.askPassword = true;
+    edit.error = "Enter your password, then tap Retry.";
+    rerenderDialog();
+    return;
+  }
   const auth = await adminAuth(user.name, typed);
   if (auth === null) {
     if (usedStored) forgetAdminPassword();
     edit.askPassword = true;
     edit.password = "";
-    edit.error = usedStored ? "Your saved password was not accepted. Enter your password again." : "Wrong password.";
+    edit.status = "error";
+    edit.error = usedStored ? "Your saved password was not accepted. Enter your password again, then tap Retry." : "Wrong password.";
     rerenderDialog();
-    return true;
+    return;
   }
   if (!usedStored && typed) rememberAdminPassword(user.name, typed);
+  edit.status = "saving";
   edit.stage = "saving";
   edit.error = "";
   rerenderDialog();
   const body = {
-    action: "rotaEdit",
-    admin: user.name,
-    auth,
-    tab: edit.week.tabName,
-    site: edit.siteId,
-    task: edit.task,
-    day: edit.dayKey,
-    names: edit.selected,
-    expected: edit.expected,
+    action: "rotaEdit", admin: user.name, auth,
+    tab: edit.week.tabName, site: edit.siteId, task: edit.task, day: edit.dayKey,
+    names: target, expected: edit.expected,
   };
   try {
     await fetch(ISSUES_AUDIO_URL, {
-      method: "POST",
-      mode: "no-cors",
-      cache: "no-store",
+      method: "POST", mode: "no-cors", cache: "no-store",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify(body),
     });
   } catch {
     edit.stage = "edit";
-    edit.error = "Could not reach the sheet. Check the internet and try again.";
+    edit.status = "error";
+    edit.error = "Could not reach the sheet. Check the internet and tap Retry.";
     rerenderDialog();
-    return true;
+    return;
   }
-  // The reply cannot be read from the browser, so confirm by reading the cell back.
   let after = null;
   for (let attempt = 0; attempt < 6; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     try {
       const rows = await fetchWeekRows(edit.week.tabName);
       after = rawCellText(rows, edit.siteId, edit.task, edit.dayKey);
-      if (after != null && sameNames(after, edit.selected.join(", "))) break;
+      if (after != null && sameNames(after, target.join(", "))) break;
     } catch { /* retry */ }
   }
-  if (after != null && sameNames(after, edit.selected.join(", "))) {
-    edit.stage = "edit";
-    edit.message = "Saved to the task sheet.";
-  } else if (after != null && after.trim() !== edit.expected.trim()) {
-    edit.stage = "edit";
+  edit.stage = "edit";
+  if (after != null && sameNames(after, target.join(", "))) {
     edit.expected = after.trim();
+    edit.savedRaw = after.trim();
+    edit.saved = [...target];
+    edit.status = sameSelection(edit.selected, edit.saved) ? "saved" : "pending";
+    edit.dirtyReload = true;
+  } else if (after != null && after.trim() !== String(edit.expected || "").trim()) {
+    edit.expected = after.trim();
+    edit.savedRaw = after.trim();
+    edit.saved = cellAssignees({ raw: after, names: [] });
+    edit.status = "error";
     edit.error = "This cell was changed by someone else. Close, refresh and try again.";
+    edit.dirtyReload = true;
   } else {
-    edit.stage = "edit";
+    edit.status = "error";
     edit.error = (edit.support === false || finalWeekUnavailable())
       ? "Saving is not available yet."
-      : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
+      : "Not saved. Tap Retry, or check that the rota's Google Apps Script is up to date.";
     if (usedStored && !(edit.support === false || finalWeekUnavailable())) {
       forgetAdminPassword();
       edit.askPassword = true;
-      edit.error = "Not saved. If your password was changed, enter it again and retry.";
+      edit.error = "Not saved. If your password was changed, enter it again and tap Retry.";
     }
   }
   rerenderDialog();
-  return true;
 }
-
 export function editDialogChanged() {
   if (!edit.open) return;
   readDialogInputs();
-  if (edit.stage === "confirm") { edit.stage = "edit"; edit.warnings = []; }
+  edit.warnings = editWarnings(edit.week, edit.siteId, edit.task, edit.dayKey, edit.selected);
+  scheduleAutoSave();
 }
 
 document.addEventListener("change", (event) => {

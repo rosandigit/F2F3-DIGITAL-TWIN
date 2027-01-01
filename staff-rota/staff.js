@@ -3,7 +3,7 @@
 // Saves go to the Apps Script (action "addStaff"). The staff list with salted hashes only comes
 // from GET action "staffList" and is merged with the built-in login list.
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, mergeExtraAccounts, loadCachedExtraAccounts } from "./login.js?v=containers1";
+import { sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, mergeExtraAccounts, loadCachedExtraAccounts } from "./login.js?v=autosave1";
 
 const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sun", "Sun"]];
 
