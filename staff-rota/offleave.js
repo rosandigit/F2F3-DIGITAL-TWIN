@@ -2,8 +2,8 @@
 // and leave. This module reads it, applies it to the loaded weeks for display, and (admins only)
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=autosave1";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=autosave1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=icons1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=icons1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
@@ -508,6 +508,7 @@ function signature() {
 const WEEKLY_AUTOSAVE_MS = 900;
 let weeklyTimer = null;
 let weeklySaving = false;
+let weeklyWasSaved = false;
 let weeklyAgain = false;
 let weeklyWaiters = [];
 
@@ -519,12 +520,35 @@ function weeklyChanged() {
   return ui.mode === "weekly" && weeklyKey(ui.days, ui.from) !== weeklyKey(ui.savedDays, ui.savedFrom);
 }
 
+let weeklyCloseTimer = null;
+function clearWeeklyClose() {
+  clearTimeout(weeklyCloseTimer);
+  weeklyCloseTimer = null;
+}
+
+function scheduleWeeklyClose() {
+  clearWeeklyClose();
+  if (!ui.open || ui.mode !== "weekly" || weeklySaving || weeklyTimer || ui.weeklyStatus !== "saved" || ui.error || weeklyChanged()) return;
+  weeklyCloseTimer = setTimeout(() => {
+    weeklyCloseTimer = null;
+    if (!ui.open || ui.mode !== "weekly" || weeklySaving || weeklyTimer || ui.weeklyStatus !== "saved" || ui.error) return;
+    readForm();
+    if (weeklyChanged()) return;
+    ui.mode = "";
+    ui.weeklyStatus = "";
+    ui.message = "Saved to the task sheet.";
+    rerenderPanel();
+  }, 800);
+}
+
 function scheduleWeeklySave() {
   if (ui.mode !== "weekly") return;
+  clearWeeklyClose();
   clearTimeout(weeklyTimer);
   if (!weeklyChanged()) {
     weeklyTimer = null;
     if (ui.weeklyStatus === "pending") ui.weeklyStatus = "";
+    if (weeklyWasSaved && !weeklySaving) { ui.weeklyStatus = "saved"; scheduleWeeklyClose(); }
     rerenderPanel();
     finishWeeklyWaiters();
     return;
@@ -560,12 +584,14 @@ async function runWeeklySave() {
   if (ui.weeklyStatus === "saved") {
     ui.savedDays = [...days];
     ui.savedFrom = from;
+    weeklyWasSaved = true;
   }
   if (weeklyAgain) {
     weeklyAgain = false;
     if (weeklyChanged() && ui.weeklyStatus !== "error") { await runWeeklySave(); return; }
   }
   finishWeeklyWaiters();
+  scheduleWeeklyClose();
 }
 
 function finishWeeklyWaiters() {
@@ -676,9 +702,20 @@ export async function handleOffLeaveAction(button) {
     return true;
   }
   if (ui.stage === "saving") return true;
+  if (["leave-add", "leave-edit", "leave-delete"].includes(action)) {
+    clearWeeklyClose();
+    readForm();
+    if (weeklyChanged()) {
+      await flushWeeklySave();
+      if (weeklyChanged()) { rerenderPanel(); return true; }
+    }
+  }
   readForm();
   const rowOf = () => (data?.leave || []).find((l) => String(l.row) === String(button.dataset.row)) || null;
   if (action === "weekly") {
+    clearWeeklyClose();
+    if (weeklyChanged()) { await flushWeeklySave(); if (weeklyChanged()) { rerenderPanel(); return true; } }
+    weeklyWasSaved = false;
     ui.mode = "weekly";
     ui.weeklyStatus = "";
     ui.person = button.dataset.name;
@@ -699,6 +736,7 @@ export async function handleOffLeaveAction(button) {
     if (!l) return true;
     Object.assign(ui, { mode: "leave-delete", leaveOriginal: { name: l.name, from: l.from, to: l.to }, error: "", message: "", clashes: null });
   } else if (action === "form-cancel") {
+    clearWeeklyClose();
     await flushWeeklySave();
     if (weeklyChanged() && ui.weeklyStatus === "error") { rerenderPanel(); return true; }
     ui.mode = "";

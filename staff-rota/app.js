@@ -28,22 +28,23 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=autosave1";
+} from "./parser.js?v=icons1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=autosave1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=icons1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=autosave1";
-import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=autosave1";
-import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=autosave1";
-import { setStaffButton } from "./offleave.js?v=autosave1";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=autosave1";
+import { rangeFromTab } from "./parser.js?v=icons1";
+import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=icons1";
+import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=icons1";
+import { setStaffButton } from "./offleave.js?v=icons1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=icons1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=autosave1";
-import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=autosave1";
-import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=autosave1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=autosave1";
+} from "./offleave.js?v=icons1";
+import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=icons1";
+import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=icons1";
+import { decorateHeader, setRecordingCheck } from "./header.js?v=icons1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=icons1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -703,6 +704,7 @@ function render({ keepScroll = false } = {}) {
   window.scrollTo(0, y);
   syncCourierTicks(week);
   renderEditDialog();
+  decorateHeader();
 }
 
 function weekButtons(selected) {
@@ -2391,3 +2393,5 @@ bindHistory({
   rerender: renderHistoryPanel,
   user: () => login.user,
 });
+
+setRecordingCheck(() => Boolean(micLive || recognition || isRecording()));

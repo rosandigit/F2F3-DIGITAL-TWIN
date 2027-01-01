@@ -1,9 +1,9 @@
 // Admin-only editing of the names in the Week grid cells.
 // Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
-import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=autosave1";
+import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=icons1";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=autosave1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=icons1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -232,6 +232,7 @@ export function openEdit({ week, siteId, task, dayKey }) {
   const cell = cellOf(taskObj, dayKey);
   if (!taskObj || !cell) return false;
   clearTimeout(saveTimer);
+  clearAutoClose();
   const current = cellAssignees(cell);
   Object.assign(edit, {
     open: true, week, siteId, task: taskObj.task, dayKey,
@@ -300,7 +301,7 @@ export function editDialogHtml() {
   const boxes = choices.map((name) => {
     const on = edit.selected.some((s) => norm(s) === norm(name));
     const flag = edit.leaveFlags.find((f) => norm(f.split(" is ")[0]) === norm(name));
-    return '<label class="edit-name"><input type="checkbox" data-edit-name="' + esc(name) + '" ' + (on ? "checked" : "") + '> ' + esc(name) + (flag ? ' <small class="edit-leave-flag">(' + esc(flag.slice(name.length + 1)) + ')</small>' : "") + "</label>";
+    return '<label class="edit-name"><input type="checkbox" data-edit-name="' + esc(name) + '" ' + (on ? "checked" : "") + '><span class="edit-name-text">' + esc(name) + (flag ? '<small class="edit-leave-flag">' + (/on leave/.test(flag) ? "On leave" : "Day off") + "</small>" : "") + "</span></label>";
   }).join("");
   const warn = edit.warnings.length
     ? '<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>' + edit.warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + "</ul></div>"
@@ -317,7 +318,7 @@ export function editDialogHtml() {
     + '<p class="edit-where">' + esc(siteLabel) + " · " + esc(edit.task) + " · " + esc(dayLabel(week, edit.dayKey)) + "</p>"
     + '<p class="edit-current">Now: ' + esc(edit.savedRaw || "(empty)") + "</p>"
     + (edit.leaveFlags.length ? '<p class="edit-note edit-leave-note">⚠ ' + esc(edit.leaveFlags.join("; ")) + ". They stay ticked unless you untick them.</p>" : "")
-    + '<div class="edit-names">' + boxes + "</div>"
+    + '<div class="edit-names edit-names-grid">' + boxes + "</div>"
     + '<p class="hint">Tick everyone who should do this task. Untick all to leave it empty.</p>'
     + passwordFieldHtml()
     + warn
@@ -346,12 +347,34 @@ let saving = false;
 let saveAgain = false;
 let closeWaiters = [];
 
+let autoCloseTimer = null;
+function clearAutoClose() {
+  clearTimeout(autoCloseTimer);
+  autoCloseTimer = null;
+}
+
+function scheduleAutoClose() {
+  clearAutoClose();
+  if (!edit.open || saving || saveTimer || edit.status === "error" || edit.error) return;
+  if (!edit.dirtyReload || !sameSelection(edit.selected, edit.saved)) return;
+  autoCloseTimer = setTimeout(async () => {
+    autoCloseTimer = null;
+    if (!edit.open || saving || saveTimer || edit.status === "error" || edit.error) return;
+    readDialogInputs();
+    if (!sameSelection(edit.selected, edit.saved)) return;
+    edit.open = false;
+    await afterSave();
+  }, 800);
+}
+
 function scheduleAutoSave() {
   if (!edit.open) return;
+  clearAutoClose();
   clearTimeout(saveTimer);
   if (sameSelection(edit.selected, edit.saved)) {
     saveTimer = null;
     if (edit.status === "pending" || edit.status === "error") { edit.status = ""; edit.error = ""; }
+    if (edit.dirtyReload && !saving) { edit.status = "saved"; scheduleAutoClose(); }
     rerenderDialog();
     return;
   }
@@ -372,6 +395,7 @@ async function runAutoSave() {
     if (!sameSelection(edit.selected, edit.saved) && edit.status !== "error") { await runAutoSave(); return; }
   }
   finishWaiters();
+  if (!saveTimer && (edit.status === "saved" || (edit.dirtyReload && edit.status !== "error" && sameSelection(edit.selected, edit.saved)))) scheduleAutoClose();
 }
 
 function finishWaiters() {
@@ -412,7 +436,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=autosave1");
+  const { parseCsv } = await import("./parser.js?v=icons1");
   return parseCsv(await response.text());
 }
 
@@ -449,12 +473,14 @@ function sameNames(a, b) {
 
 export async function handleEditAction(action) {
   if (action === "rota-edit-cancel") {
+    clearAutoClose();
     readDialogInputs();
     await flushEditSave();
     if (!sameSelection(edit.selected, edit.saved) && edit.status === "error") { rerenderDialog(); return true; }
     const reload = edit.dirtyReload;
     edit.open = false;
     clearTimeout(saveTimer);
+    clearAutoClose();
     if (reload) await afterSave();
     else rerenderDialog();
     return true;
@@ -532,6 +558,13 @@ async function saveNow() {
     edit.expected = after.trim();
     edit.savedRaw = after.trim();
     edit.saved = [...target];
+    const shown = cellOf(taskOf(edit.week, edit.siteId, edit.task), edit.dayKey);
+    if (shown) {
+      shown.raw = after.trim();
+      shown.names = [...target];
+      shown.leave = false;
+      shown.off = false;
+    }
     edit.status = sameSelection(edit.selected, edit.saved) ? "saved" : "pending";
     edit.dirtyReload = true;
   } else if (after != null && after.trim() !== String(edit.expected || "").trim()) {
