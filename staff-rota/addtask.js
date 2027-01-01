@@ -2,10 +2,10 @@
 // Saves go to the task sheet through the Apps Script web app (actions "addTask" / "deleteTask"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
-import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=nofridayreturn1";
-import { canEditRota, editWarnings } from "./edit.js?v=nofridayreturn1";
-import { applyOffLeaveToWeek } from "./offleave.js?v=nofridayreturn1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=addstaff1";
+import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=addstaff1";
+import { canEditRota, editWarnings } from "./edit.js?v=addstaff1";
+import { applyOffLeaveToWeek } from "./offleave.js?v=addstaff1";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const MARK = "\u200B";
@@ -82,7 +82,7 @@ function emptyDays() {
 
 export function openAddTask({ week, siteId }) {
   Object.assign(ui, {
-    open: true, mode: "add", week, siteId, task: "", scope: "week", days: emptyDays(), password: "",
+    open: true, mode: "add", week, siteId, task: "", scope: "week", days: emptyDays(), password: "", askPassword: false,
     warnings: [], stage: "edit", error: "", message: "", deleteTask: "", targets: [],
   });
   checkSupport();
@@ -92,7 +92,7 @@ export function openAddTask({ week, siteId }) {
 
 export function openDeleteTask({ week, siteId, task }) {
   Object.assign(ui, {
-    open: true, mode: "delete", week, siteId, task, scope: "week", days: emptyDays(), password: "",
+    open: true, mode: "delete", week, siteId, task, scope: "week", days: emptyDays(), password: "", askPassword: false,
     warnings: [], stage: "edit", error: "", message: "", deleteTask: task, targets: [],
   });
   checkSupport();
@@ -179,6 +179,7 @@ function nameChoices() {
   const names = [];
   const add = (n) => { if (n && !names.some((x) => norm(x) === norm(n))) names.push(n); };
   const weeks = [ui.week, ...ui.targets.map((t) => t.week)];
+  extraStaffNames().forEach(add);
   weeks.forEach((week) => {
     (week?.people || []).forEach((p) => add(p.name));
     (week?.sites || []).forEach((site) => site.tasks.forEach((task) => task.days.forEach((d) => (d.names || []).forEach(add))));
@@ -205,7 +206,8 @@ export function addTaskDialogHtml() {
   const warn = ui.warnings.length
     ? '<div class="edit-warnings"><p><strong>Please check:</strong></p><ul>' + ui.warnings.map((w) => "<li>" + esc(w) + "</li>").join("") + "</ul></div>"
     : "";
-  const password = '<label class="edit-pass">Your password <input type="password" id="addtask-password" autocomplete="current-password" value="' + esc(ui.password) + '" ' + disabled + "></label>";
+  const me = currentUser();
+  const password = (me && !ui.askPassword && storedAdminPassword(me.name)) ? "" : '<label class="edit-pass">Your password <input type="password" id="addtask-password" autocomplete="current-password" value="' + esc(ui.password) + '" ' + disabled + "></label>";
   const saveText = ui.stage === "saving" ? "Saving…" : blocked ? (ui.mode === "delete" ? "Delete" : "Save") + " (not available yet)" : ui.stage === "confirm" ? (ui.mode === "delete" ? "Delete anyway" : "Save anyway") : (ui.mode === "delete" ? "Delete" : "Save");
   const actions = '<div class="edit-actions"><button type="button" class="edit-cancel" data-action="task-add-cancel">' + (ui.message ? "Close" : "Cancel") + "</button>"
     + (ui.message ? "" : '<button type="button" class="edit-save" data-action="' + (ui.mode === "delete" ? "task-delete-save" : "task-add-save") + '" ' + (ui.stage === "saving" || blocked ? "disabled" : "") + ">" + saveText + "</button>")
@@ -268,7 +270,7 @@ function readInputs() {
 }
 
 async function adminAuth(admin, password) {
-  const account = LOGIN_ACCOUNTS.find((item) => item.name === admin);
+  const account = findAccount(admin);
   if (!account) return "";
   const hash = await sha256Hex(account.salt + ":" + String(password || ""));
   if (hash !== account.hash) return null;
@@ -325,8 +327,18 @@ async function save() {
     if (ui.warnings.length) { ui.stage = "confirm"; ui.error = ""; rerenderDialog(); return; }
     if (ui.mode === "delete") { ui.stage = "confirm"; ui.error = ""; ui.warnings = ["Delete \"" + ui.deleteTask + "\" from " + siteLabel(ui.siteId) + " for this week only (" + weekButtonLabel(ui.week.tabName) + ")?"]; rerenderDialog(); return; }
   }
-  const auth = await adminAuth(user.name, ui.password);
-  if (auth === null) { ui.error = "Wrong password."; rerenderDialog(); return; }
+  let usedStored = !ui.askPassword && Boolean(storedAdminPassword(user.name));
+  const typed = usedStored ? storedAdminPassword(user.name) : ui.password;
+  const auth = await adminAuth(user.name, typed);
+  if (auth === null) {
+    if (usedStored) forgetAdminPassword();
+    ui.askPassword = true;
+    ui.password = "";
+    ui.error = usedStored ? "Your saved password was not accepted. Enter your password again." : "Wrong password.";
+    rerenderDialog();
+    return;
+  }
+  if (!usedStored && typed) rememberAdminPassword(user.name, typed);
   ui.stage = "saving";
   ui.error = "";
   rerenderDialog();
@@ -375,6 +387,12 @@ async function save() {
     await afterSave();
   } else {
     ui.error = ui.support === false ? "Saving is not available yet." : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
+    const sup = ui.mode === "delete" ? ui.deleteSupport : ui.support;
+    if (usedStored && sup !== false) {
+      forgetAdminPassword();
+      ui.askPassword = true;
+      ui.error = "Not saved. If your password was changed, enter it again and retry.";
+    }
   }
   rerenderDialog();
 }

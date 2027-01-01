@@ -2,8 +2,8 @@
 // and leave. This module reads it, applies it to the loaded weeks for display, and (admins only)
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=nofridayreturn1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=addstaff1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=addstaff1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
@@ -292,12 +292,13 @@ function staffNames() {
   (data?.weekly || []).forEach((w) => add(w.name));
   (data?.leave || []).forEach((l) => add(l.name));
   (loadedWeeks() || []).forEach((week) => (week.people || []).forEach((p) => add(p.name)));
+  extraStaffNames().forEach(add);
   return names.sort((a, b) => a.localeCompare(b));
 }
 
 function openPanel() {
   if (!canEditOffLeave(currentUser())) return;
-  Object.assign(ui, { open: true, mode: "", error: "", message: "", clashes: null, password: "", stage: "edit", confirmDelete: false });
+  Object.assign(ui, { open: true, mode: "", error: "", message: "", clashes: null, password: "", askPassword: false, stage: "edit", confirmDelete: false });
   checkSupport();
   rerenderPanel();
 }
@@ -338,6 +339,9 @@ function upcomingChanges(name) {
     .sort((a, b) => a.from.localeCompare(b.from));
 }
 
+let staffButton = () => "";
+export function setStaffButton(fn) { staffButton = fn; }
+
 export function offLeavePanelHtml() {
   if (!ui.open) return "";
   const names = staffNames();
@@ -368,6 +372,7 @@ export function offLeavePanelHtml() {
     + (ui.mode === "leave" || ui.mode === "leave-delete" ? "" : '<p><button type="button" class="ol-small" data-ol="leave-add" ' + disabled + ">+ Add leave</button></p>")
     + (ui.mode === "leave" ? leaveFormHtml(disabled) : "")
     + (ui.mode === "leave-delete" ? deleteFormHtml(disabled) : "")
+    + staffButton()
     + support
     + (ui.error ? '<p class="edit-error" role="alert">' + esc(ui.error) + "</p>" : "")
     + (ui.message ? '<p class="edit-ok" role="status">' + esc(ui.message) + "</p>" : "")
@@ -385,6 +390,8 @@ function clashHtml() {
 }
 
 function passwordHtml(disabled) {
+  const me = currentUser();
+  if (me && !ui.askPassword && storedAdminPassword(me.name)) return "";
   return '<label class="edit-pass">Your password <input type="password" id="ol-password" autocomplete="current-password" value="' + esc(ui.password) + '" ' + disabled + "></label>";
 }
 
@@ -451,7 +458,7 @@ function readForm() {
 }
 
 async function adminAuth(admin, password) {
-  const account = LOGIN_ACCOUNTS.find((item) => item.name === admin);
+  const account = findAccount(admin);
   if (!account) return "";
   const hash = await sha256Hex(account.salt + ":" + String(password || ""));
   if (hash !== account.hash) return null;
@@ -490,8 +497,18 @@ async function save(body, expect, names, notBefore) {
   const user = currentUser();
   if (!canEditOffLeave(user)) { ui.error = "Only admins can change offs and leave."; rerenderPanel(); return; }
   if (ui.support === false) { ui.error = "Saving is not available yet."; rerenderPanel(); return; }
-  const auth = await adminAuth(user.name, ui.password);
-  if (auth === null) { ui.error = "Wrong password."; rerenderPanel(); return; }
+  let usedStored = !ui.askPassword && Boolean(storedAdminPassword(user.name));
+  const typed = usedStored ? storedAdminPassword(user.name) : ui.password;
+  const auth = await adminAuth(user.name, typed);
+  if (auth === null) {
+    if (usedStored) forgetAdminPassword();
+    ui.askPassword = true;
+    ui.password = "";
+    ui.error = usedStored ? "Your saved password was not accepted. Enter your password again." : "Wrong password.";
+    rerenderPanel();
+    return;
+  }
+  if (!usedStored && typed) rememberAdminPassword(user.name, typed);
   ui.stage = "saving";
   ui.error = "";
   ui.message = "";
@@ -527,6 +544,11 @@ async function save(body, expect, names, notBefore) {
     ui.clashes = computeClashes(names, notBefore);
   } else {
     ui.error = ui.support === false ? "Saving is not available yet." : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
+    if (usedStored && ui.support !== false) {
+      forgetAdminPassword();
+      ui.askPassword = true;
+      ui.error = "Not saved. If your password was changed, enter it again and retry.";
+    }
   }
   rerenderPanel();
 }

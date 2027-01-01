@@ -1,9 +1,9 @@
 // Admin-only editing of the names in the Week grid cells.
 // Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
-import { LOGIN_ACCOUNTS, sha256Hex } from "./login.js?v=nof2labels";
+import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=addstaff1";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=nofridayreturn1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=addstaff1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -193,7 +193,7 @@ export function editWarnings(week, siteId, taskName, dayKey, chosen) {
 }
 
 function nameChoices(week, current) {
-  const names = (week.people || []).map((person) => person.name);
+  const names = (week.people || []).map((person) => person.name).concat(extraStaffNames());
   for (const site of week.sites || []) for (const task of site.tasks || []) for (const day of task.days || []) for (const n of day.names || []) names.push(n);
   const out = [];
   for (const name of [...names, ...current]) if (name && !out.some((x) => norm(x) === norm(name))) out.push(name);
@@ -208,7 +208,7 @@ export function openEdit({ week, siteId, task, dayKey }) {
     open: true, week, siteId, task: taskObj.task, dayKey,
     expected: cell.raw || "",
     selected: [...(cell.names || [])],
-    password: "", warnings: [], stage: "edit", message: "", error: "",
+    password: "", askPassword: false, warnings: [], stage: "edit", message: "", error: "",
   });
   checkSupport();
   return true;
@@ -279,7 +279,7 @@ export function editDialogHtml() {
       <p class="edit-current">Now: ${esc(edit.expected || "(empty)")}</p>
       <div class="edit-names">${boxes}</div>
       <p class="hint">Tick everyone who should do this task. Untick all to leave it empty.</p>
-      <label class="edit-pass">Your password <input type="password" id="edit-password" autocomplete="current-password" value="${esc(edit.password)}" ${edit.stage === "saving" ? "disabled" : ""}></label>
+      ${passwordFieldHtml()}
       ${warn}
       ${support}
       ${edit.error ? `<p class="edit-error" role="alert">${esc(edit.error)}</p>` : ""}
@@ -292,6 +292,12 @@ export function editDialogHtml() {
   </div>`;
 }
 
+function passwordFieldHtml() {
+  const user = currentUser();
+  if (user && !edit.askPassword && storedAdminPassword(user.name)) return "";
+  return `<label class="edit-pass">Your password <input type="password" id="edit-password" autocomplete="current-password" value="${esc(edit.password)}" ${edit.stage === "saving" ? "disabled" : ""}></label>`;
+}
+
 function readDialogInputs() {
   const root = document.querySelector(".edit-dialog");
   if (!root) return;
@@ -301,7 +307,7 @@ function readDialogInputs() {
 }
 
 async function adminAuth(admin, password) {
-  const account = LOGIN_ACCOUNTS.find((item) => item.name === admin);
+  const account = findAccount(admin);
   if (!account) return "";
   const hash = await sha256Hex(account.salt + ":" + String(password || ""));
   if (hash !== account.hash) return null;
@@ -313,7 +319,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=nofridayreturn1");
+  const { parseCsv } = await import("./parser.js?v=addstaff1");
   return parseCsv(await response.text());
 }
 
@@ -370,8 +376,18 @@ export async function handleEditAction(action) {
       return true;
     }
   }
-  const auth = await adminAuth(user.name, edit.password);
-  if (auth === null) { edit.error = "Wrong password."; rerenderDialog(); return true; }
+  let usedStored = !edit.askPassword && Boolean(storedAdminPassword(user.name));
+  const typed = usedStored ? storedAdminPassword(user.name) : edit.password;
+  const auth = await adminAuth(user.name, typed);
+  if (auth === null) {
+    if (usedStored) forgetAdminPassword();
+    edit.askPassword = true;
+    edit.password = "";
+    edit.error = usedStored ? "Your saved password was not accepted. Enter your password again." : "Wrong password.";
+    rerenderDialog();
+    return true;
+  }
+  if (!usedStored && typed) rememberAdminPassword(user.name, typed);
   edit.stage = "saving";
   edit.error = "";
   rerenderDialog();
@@ -422,6 +438,11 @@ export async function handleEditAction(action) {
     edit.error = (edit.support === false || finalWeekUnavailable())
       ? "Saving is not available yet."
       : "Not saved. Please try again, or check that the rota's Google Apps Script is up to date.";
+    if (usedStored && !(edit.support === false || finalWeekUnavailable())) {
+      forgetAdminPassword();
+      edit.askPassword = true;
+      edit.error = "Not saved. If your password was changed, enter it again and retry.";
+    }
   }
   rerenderDialog();
   return true;

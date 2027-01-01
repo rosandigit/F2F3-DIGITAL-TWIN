@@ -28,18 +28,20 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=nofridayreturn1";
+} from "./parser.js?v=addstaff1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=nofridayreturn1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=addstaff1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=nofridayreturn1";
-import { LOGIN_ACCOUNTS, checkLogin } from "./login.js?v=nof2labels";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=nofridayreturn1";
+import { rangeFromTab } from "./parser.js?v=addstaff1";
+import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=addstaff1";
+import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=addstaff1";
+import { setStaffButton } from "./offleave.js?v=addstaff1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=addstaff1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=nofridayreturn1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=nofridayreturn1";
+} from "./offleave.js?v=addstaff1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=addstaff1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -47,7 +49,7 @@ const login = { user: null, picked: "", error: "" };
 function readSavedLogin() {
   try {
     const saved = JSON.parse(localStorage.getItem(LOGIN_KEY) || "null");
-    const account = saved && LOGIN_ACCOUNTS.find((item) => item.name === saved.name && item.role === saved.role);
+    const account = saved && allAccounts().find((item) => item.name === saved.name && item.role === saved.role);
     return account ? { name: account.name, role: account.role, person: account.person } : null;
   } catch {
     return null;
@@ -123,6 +125,7 @@ app.addEventListener("click", (event) => {
     return;
   } else if (action === "logout") {
     localStorage.removeItem(LOGIN_KEY);
+    forgetAdminPassword();
     login.user = null;
     login.picked = "";
     login.error = "";
@@ -173,6 +176,9 @@ app.addEventListener("click", (event) => {
     return;
   } else if (action === "task-add-save" || action === "task-delete-save" || action === "task-add-cancel") {
     handleAddTaskAction(action, button);
+    return;
+  } else if (action === "staff-add-open" || action === "staff-add-save" || action === "staff-add-cancel") {
+    handleAddStaffAction(action, button);
     return;
   } else if (action === "rota-edit") {
     const week = currentWeek();
@@ -238,6 +244,7 @@ app.addEventListener("change", (event) => {
   boot();
 
 async function boot() {
+  await loadStaffList();
   login.user = readSavedLogin();
   if (!login.user) {
     renderLogin();
@@ -561,7 +568,7 @@ function chooseDay(week) {
 
 
 function renderLogin() {
-  const names = LOGIN_ACCOUNTS.map((item) => item.name);
+  const names = allAccounts().map((item) => item.name);
   if (!login.picked) {
     app.innerHTML = `
       <main class="wrap login">
@@ -616,6 +623,7 @@ async function submitLogin() {
     return;
   }
   login.user = user;
+  if (user.role === "admin") rememberAdminPassword(user.name, password);
   login.error = "";
   login.picked = "";
   localStorage.setItem(LOGIN_KEY, JSON.stringify({ name: user.name, role: user.role }));
@@ -2314,6 +2322,24 @@ function renderAddTaskDialog() {
   }
   root.innerHTML = addTaskDialogHtml();
 }
+
+function renderStaffDialog() {
+  let root = document.querySelector("#staff-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "staff-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = staffDialogHtml();
+}
+
+setStaffButton(addStaffButtonHtml);
+bindAddStaff({
+  rerender: renderStaffDialog,
+  reload: async () => { await refresh(); renderOffLeavePanel(); renderStaffDialog(); },
+  user: () => login.user,
+  today: () => londonTodayIso(),
+});
 
 bindAddTask({
   rerender: renderAddTaskDialog,

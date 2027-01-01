@@ -33,7 +33,9 @@ function doGet(e) {
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
   } else if (params.action === "rotaEditSupport") {
-    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION, addTask: ADD_TASK_VERSION, deleteTask: DELETE_TASK_VERSION };
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION, addTask: ADD_TASK_VERSION, deleteTask: DELETE_TASK_VERSION, addStaff: ADD_STAFF_VERSION, staffList: STAFF_LIST_VERSION };
+  } else if (params.action === "staffList") {
+    try { payload = staffListPayload(); } catch (err) { payload = { ok: false, error: "Staff list not available." }; }
   } else if (params.action === "offLeave") {
     try { payload = offLeavePayload(); } catch (err) { payload = { ok: false, error: String((err && err.message) || err) }; }
   } else {
@@ -134,6 +136,7 @@ function doPost(e) {
     if (body.action === "offLeaveSave") return saveOffLeave(body);
     if (body.action === "addTask") return addTaskRow(body);
     if (body.action === "deleteTask") return deleteTaskRow(body);
+    if (body.action === "addStaff") return addStaff(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");
@@ -1284,4 +1287,179 @@ function atLog(book, admin, tab, siteId, what, day, before, after, details) {
     }
     log.appendRow([Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm"), admin, tab, siteId === "u3" ? "Unit 3" : "F2&F3", what, day, before, after, details]);
   } catch (err) { /* log is optional */ }
+}
+
+// ---- Staff logins and admin "Add staff" -------------------------------------
+// GET  ?action=staffList&callback=cb -> {ok:true, staffList:1, staff:[{name, role, salt, hash}]}
+//   Salted SHA-256 hashes only (same scheme as the page's login.js). Plain passwords are never returned.
+// POST {action:"addStaff", admin, auth, name, site:"u3"|"f2"|"both", offDays:["Sun"], start:"yyyy-MM-dd",
+//       pin, pinConfirm, dryRun}
+//   Admin only. New people are always role Staff. Appends Name, Role, Password to the private PIN sheet
+//   "LEDSone staff rota PINs", stores a random salt and the salted hash in that sheet (columns E, F),
+//   adds the weekly off (from = start date) to "Staff offs & leave", and appends a PER PERSON row in
+//   every week tab that has not ended (OFF on weekly off days, grey; blank otherwise). Logs to "Rota edits".
+var STAFF_LIST_VERSION = 1;
+var ADD_STAFF_VERSION = 1;
+var PIN_SHEET_ID = "1VUYSyw3Rioar9uKBG712mVg724oe8g8UxByiCEO-DT8";
+var PIN_TAB = "PINs";
+
+function pinSheet() {
+  return SpreadsheetApp.openById(PIN_SHEET_ID).getSheetByName(PIN_TAB);
+}
+
+function pinRows() {
+  var sheet = pinSheet();
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  var values = sheet.getRange(1, 1, last, 6).getDisplayValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var name = String(values[r][0] || "").trim();
+    if (!name) continue;
+    out.push({ row: r + 1, name: name, role: String(values[r][1] || "").trim(), pin: String(values[r][2] || "").trim(), salt: String(values[r][4] || "").trim().replace(/^'/, ""), hash: String(values[r][5] || "").trim() });
+  }
+  return out;
+}
+
+function randomSalt() {
+  return Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+}
+
+function staffListPayload() {
+  var rows = pinRows();
+  var sheet = pinSheet();
+  var staff = [];
+  rows.forEach(function (p) {
+    var salt = p.salt;
+    var hash = p.hash;
+    if (p.pin && (!salt || hash !== sha256Hex(salt + ":" + p.pin))) {
+      salt = salt || randomSalt();
+      hash = sha256Hex(salt + ":" + p.pin);
+      // Cache salt + hash in the private sheet so later reads stay stable.
+      if (!sheet.getRange(1, 5).getValue()) sheet.getRange(1, 5, 1, 2).setValues([["Salt", "Hash"]]);
+      sheet.getRange(p.row, 5, 1, 2).setNumberFormat("@").setValues([[salt, hash]]);
+    }
+    if (!salt || !hash) return;
+    staff.push({ name: p.name, role: /^admin$/i.test(p.role) ? "admin" : "staff", salt: salt, hash: hash });
+  });
+  return { ok: true, staffList: STAFF_LIST_VERSION, staff: staff };
+}
+
+function asSiteText(site) {
+  if (site === "u3") return "U3";
+  if (site === "f2") return "F2F3";
+  return "U3, F2F3";
+}
+
+function asLastPersonRow(sheet, values, ph) {
+  var last = ph;
+  for (var r = ph + 1; r < values.length; r++) {
+    if (String(values[r][0] || "").trim()) last = r;
+  }
+  return last; // 0-based
+}
+
+function asAddPersonRow(sheet, name, siteText, offKeys, startIso) {
+  var values = sheet.getDataRange().getDisplayValues();
+  var pStart = -1;
+  for (var p = 0; p < values.length; p++) if (rotaSection(values[p][0]) === "person") { pStart = p; break; }
+  if (pStart < 0) return { note: "no PER PERSON block" };
+  var ph = -1;
+  for (var q = pStart + 1; q < values.length; q++) if (/^name$/i.test(String(values[q][0]).trim())) { ph = q; break; }
+  if (ph < 0) return { note: "no PER PERSON header" };
+  for (var e = ph + 1; e < values.length; e++) if (rotaName(values[e][0]).toLowerCase() === name.toLowerCase()) return { note: "already listed", row: e + 1 };
+  var dayCols = {};
+  var offCol = -1;
+  var width = values[ph].length;
+  for (var c = 1; c < width; c++) {
+    var k = rotaDayKey(values[ph][c]);
+    if (k) dayCols[k] = c;
+    if (/day\s*off/i.test(String(values[ph][c]))) offCol = c;
+  }
+  var range = olWeekRange(sheet.getName());
+  // Holiday note used by the other people in this tab.
+  var holidayNote = "";
+  for (var h = ph + 1; h < values.length && !holidayNote; h++) {
+    if (offCol < 0) break;
+    String(values[h][offCol] || "").split(/\n+/).forEach(function (l) { if (!holidayNote && /holiday/i.test(l)) holidayNote = l.trim(); });
+  }
+  var lastIdx = asLastPersonRow(sheet, values, ph);
+  var newRow = lastIdx + 2; // 1-based row after the last person
+  if (newRow <= sheet.getMaxRows()) sheet.insertRowAfter(lastIdx + 1);
+  sheet.getRange(lastIdx + 1, 1, 1, width).copyFormatToRange(sheet, 1, width, newRow, newRow);
+  var rowVals = [];
+  for (var w = 0; w < width; w++) rowVals.push("");
+  rowVals[0] = name;
+  rowVals[1] = siteText;
+  var grey = [];
+  var offInWeek = [];
+  OL_DAYS.forEach(function (day, di) {
+    if (dayCols[day] == null) return;
+    var iso = olAddDays(range.start, di);
+    if (iso < startIso) return;
+    if (day === "sat" || offKeys.indexOf(day) >= 0) {
+      rowVals[dayCols[day]] = "OFF";
+      grey.push(dayCols[day] + 1);
+      if (day !== "sat") offInWeek.push(day);
+    }
+  });
+  if (offCol >= 0) rowVals[offCol] = ["Sat"].concat(offKeys.map(function (k) { return OL_SHORT[k]; })).concat(holidayNote ? [holidayNote] : []).join("\n");
+  sheet.getRange(newRow, 1, 1, width).setValues([rowVals]);
+  for (var c2 = 1; c2 <= width; c2++) {
+    if (c2 >= 3 && (offCol < 0 || c2 !== offCol + 1)) sheet.getRange(newRow, c2).setBackground(grey.indexOf(c2) >= 0 ? OL_GREY : "#ffffff");
+  }
+  return { row: newRow };
+}
+
+function addStaff(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can add staff." });
+  var name = String(body.name || "").replace(/\s+/g, " ").trim();
+  if (!/^[A-Za-z][A-Za-z .'-]{1,39}$/.test(name)) return json({ ok: false, error: "Enter the staff name (letters only)." });
+  name = name.charAt(0).toUpperCase() + name.slice(1);
+  var site = String(body.site || "");
+  if (["u3", "f2", "both"].indexOf(site) < 0) return json({ ok: false, error: "Choose the site." });
+  var start = String(body.start || "").trim();
+  if (!olValidIso(start)) return json({ ok: false, error: "Choose a valid start date." });
+  var offKeys = olDayKeys(body.offDays || []);
+  var pin = String(body.pin || "").trim();
+  var pin2 = String(body.pinConfirm || "").trim();
+  if (!/^\d{4}$/.test(pin)) return json({ ok: false, error: "The password must be 4 digits." });
+  if (pin !== pin2) return json({ ok: false, error: "The two passwords do not match." });
+  var dryRun = Boolean(body.dryRun);
+  var pins = pinRows();
+  for (var i = 0; i < pins.length; i++) if (pins[i].name.toLowerCase() === name.toLowerCase()) return json({ ok: false, error: name + " is already in the staff list." });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var ol = olSheet(book, true);
+  var data = olRead(ol);
+  if (data.weekly.some(function (w) { return w.name.toLowerCase() === name.toLowerCase(); })) return json({ ok: false, error: name + " is already in Staff offs & leave." });
+  var tabs = [];
+  book.getSheets().forEach(function (s) {
+    var range = olWeekRange(s.getName());
+    if (range && range.end >= Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd")) tabs.push(s.getName());
+  });
+  if (dryRun) return json({ ok: true, dryRun: true, name: name, tabs: tabs });
+  var psheet = pinSheet();
+  var salt = randomSalt();
+  var hash = sha256Hex(salt + ":" + pin);
+  var pinRow = psheet.getLastRow() + 1;
+  psheet.getRange(pinRow, 3).setNumberFormat("@");
+  psheet.getRange(pinRow, 5, 1, 2).setNumberFormat("@");
+  psheet.getRange(pinRow, 1, 1, 6).setValues([[name, "Staff", pin, "", salt, hash]]);
+  pin = ""; pin2 = "";
+  var stamp = olStamp();
+  var at = data.leaveTitleRow ? data.leaveTitleRow : ol.getLastRow() + 1;
+  if (data.leaveTitleRow) ol.insertRowBefore(data.leaveTitleRow);
+  ol.getRange(at, 1, 1, 6).setValues([[name, olDaysText(offKeys), "'" + start, "New staff, site " + asSiteText(site), admin, "'" + stamp]]);
+  var results = [];
+  tabs.forEach(function (t) {
+    var res = asAddPersonRow(book.getSheetByName(t), name, asSiteText(site), offKeys, start);
+    results.push(t + ": " + (res.row ? "PER PERSON row " + res.row + " added" : res.note));
+  });
+  try {
+    var log = book.getSheetByName(ROTA_EDIT_LOG);
+    log.appendRow([stamp, admin, "Staff", "Add staff", name, "", "", name + ": Staff, site " + asSiteText(site) + ", weekly off " + (olDaysText(offKeys) || "none") + ", from " + start, results.join(" || ")]);
+  } catch (err) { /* log optional */ }
+  SpreadsheetApp.flush();
+  return json({ ok: true, name: name, tabs: results });
 }
