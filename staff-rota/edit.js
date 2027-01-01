@@ -1,9 +1,9 @@
 // Admin-only editing of the names in the Week grid cells.
 // Saves go to the task sheet through the Apps Script web app (action "rotaEdit"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
-import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=olfix1";
+import { LOGIN_ACCOUNTS, sha256Hex, extraStaffNames, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword } from "./login.js?v=containers1";
 import { ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=olfix1";
+import { splitNames, dayOffInfo, personDayKind, taskLine, wholeDayHoliday, dayIso, noSundayFba, withoutFbaLine } from "./parser.js?v=containers1";
 
 export const EDIT_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
 
@@ -319,7 +319,7 @@ async function fetchWeekRows(tab) {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&t=${Date.now()}`;
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error("sheet");
-  const { parseCsv } = await import("./parser.js?v=olfix1");
+  const { parseCsv } = await import("./parser.js?v=containers1");
   return parseCsv(await response.text());
 }
 

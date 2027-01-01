@@ -28,20 +28,22 @@ import {
   dayKeyForIso,
   packingSites,
   morningCrewNames,
-} from "./parser.js?v=olfix1";
+} from "./parser.js?v=containers1";
 import { applyTick, checklistHtml, mergeServerTicks, postCourierTick, pullCourierTicks } from "./courier.js";
-import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=olfix1";
+import { FORECAST_NOTE, expectCardHtml, shareHtml, taskForecastHtml, setActuals } from "./forecast.js?v=containers1";
 import { buildWeekPdf, loadPdfLibs, pdfFileName, savePdf } from "./pdf.js";
-import { rangeFromTab } from "./parser.js?v=olfix1";
-import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=olfix1";
-import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=olfix1";
-import { setStaffButton } from "./offleave.js?v=olfix1";
-import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=olfix1";
+import { rangeFromTab } from "./parser.js?v=containers1";
+import { LOGIN_ACCOUNTS, checkLogin, allAccounts, rememberAdminPassword, forgetAdminPassword, loadCachedExtraAccounts } from "./login.js?v=containers1";
+import { bindAddStaff, addStaffButtonHtml, staffDialogHtml, handleAddStaffAction, loadStaffList } from "./staff.js?v=containers1";
+import { setStaffButton } from "./offleave.js?v=containers1";
+import { canEditRota, editButtonHtml, openEdit, editDialogHtml, handleEditAction, bindEdit } from "./edit.js?v=containers1";
 import {
   loadOffLeave, applyOffLeaveToWeek, applyOffLeaveToWeeks, offLeaveButtonHtml, offLeavePanelHtml,
   bindOffLeave, offLeaveIsOpen, gridClashNames, clashNoteHtml, handleOffLeaveAction,
-} from "./offleave.js?v=olfix1";
-import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=olfix1";
+} from "./offleave.js?v=containers1";
+import { handleContainersAction, bindContainers, containersButtonHtml, containersPanelHtml, loadContainers, containerBannerHtml, noteWithoutContainers } from "./containers.js?v=containers1";
+import { bindHistory, historyButtonHtml, historyPanelHtml, handleHistoryAction } from "./history.js?v=containers1";
+import { addTaskBarHtml, addTaskDialogHtml, bindAddTask, openAddTask, openDeleteTask, handleAddTaskAction, deleteRowButtonHtml } from "./addtask.js?v=containers1";
 
 const LOGIN_KEY = "ledsone-rota-login";
 const login = { user: null, picked: "", error: "" };
@@ -105,6 +107,13 @@ app.addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
+  if (action === "containers-open" || action === "history-open") {
+    if (canEditRota(login.user)) {
+      if (action === "history-open") handleHistoryAction(button);
+      else handleContainersAction(button);
+    }
+    return;
+  }
   if (action === "offleave-open") {
     if (canEditRota(login.user)) handleOffLeaveAction(button);
     return;
@@ -266,7 +275,7 @@ async function loadActuals() {
 async function startApp() {
   state.person = isStaff() ? (login.user.person || login.user.name) : (localStorage.getItem(NAME_KEY) || "");
   try {
-    await Promise.all([loadOffLeave(), loadActuals()]);
+    await Promise.all([loadOffLeave(), loadActuals(), loadContainers()]);
     await loadRollingWeeks(true);
     retryQueuedFormIssues();
     render();
@@ -443,7 +452,7 @@ async function refresh() {
   render({ keepScroll: true });
   cache.clear();
   discoverGen += 1;
-  await loadOffLeave();
+  await Promise.all([loadOffLeave(), loadContainers()]);
   if (state.slots) {
     await loadRollingWeeks(false);
     retryQueuedFormIssues();
@@ -664,6 +673,8 @@ function render({ keepScroll = false } = {}) {
         <div class="bar-actions">
           <button type="button" class="ghost" data-action="view" data-view="issues" aria-pressed="${state.view === "issues"}">Issues</button>
           ${offLeaveButtonHtml(login.user)}
+          ${containersButtonHtml(login.user)}
+          ${historyButtonHtml(login.user)}
           <button type="button" class="ghost" data-action="refresh">${state.refreshing ? "Loading…" : "Refresh"}</button>
           <button type="button" class="ghost" data-action="logout">Log out</button>
         </div>
@@ -684,7 +695,8 @@ function render({ keepScroll = false } = {}) {
         <h2>${esc(weekHeading(week.tabName))}</h2>
         ${week.draft ? `<span class="draft">Draft</span>` : ""}
       </div>
-      ${week.note ? `<p class="note">${esc(week.note)}</p>` : ""}
+      ${noteWithoutContainers(week.note) ? `<p class="note">${esc(noteWithoutContainers(week.note))}</p>` : ""}
+      ${containerBannerHtml(week)}
       ${week.notReady && state.view !== "issues" && !(state.view === "summary" && isAdmin()) ? `<p class="state">Not ready yet</p>` : viewBody(week)}
     </main>
   `;
@@ -2346,4 +2358,36 @@ bindAddTask({
   reload: async () => { await refresh(); renderAddTaskDialog(); },
   user: () => login.user,
   weeks: () => state.weeks || [],
+});
+
+function renderContainersPanel() {
+  let root = document.querySelector("#containers-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "containers-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = containersPanelHtml();
+}
+
+function renderHistoryPanel() {
+  let root = document.querySelector("#history-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "history-root";
+    document.body.appendChild(root);
+  }
+  root.innerHTML = historyPanelHtml();
+}
+
+bindContainers({
+  rerender: renderContainersPanel,
+  reload: async () => { await refresh(); renderContainersPanel(); },
+  user: () => login.user,
+  today: () => londonTodayIso(),
+});
+
+bindHistory({
+  rerender: renderHistoryPanel,
+  user: () => login.user,
 });

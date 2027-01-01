@@ -33,7 +33,11 @@ function doGet(e) {
   } else if (params.action === "taskTicks") {
     payload = { ok: true, ticks: latestTaskTicks(String(params.name || "")) };
   } else if (params.action === "rotaEditSupport") {
-    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION, addTask: ADD_TASK_VERSION, deleteTask: DELETE_TASK_VERSION, addStaff: ADD_STAFF_VERSION, staffList: STAFF_LIST_VERSION };
+    payload = { ok: true, rotaEdit: ROTA_EDIT_VERSION, finalWeeks: ROTA_EDIT_FINAL_WEEKS, offLeave: OFF_LEAVE_VERSION, addTask: ADD_TASK_VERSION, deleteTask: DELETE_TASK_VERSION, addStaff: ADD_STAFF_VERSION, staffList: STAFF_LIST_VERSION, containers: CONTAINERS_VERSION, editHistory: EDIT_HISTORY_VERSION };
+  } else if (params.action === "containers") {
+    try { payload = containersPayload(); } catch (err) { payload = { ok: false, error: "Containers not available." }; }
+  } else if (params.action === "editHistory") {
+    try { payload = editHistoryPayload(params); } catch (err) { payload = { ok: false, error: "Edit history not available." }; }
   } else if (params.action === "staffList") {
     try { payload = staffListPayload(); } catch (err) { payload = { ok: false, error: "Staff list not available." }; }
   } else if (params.action === "offLeave") {
@@ -137,6 +141,9 @@ function doPost(e) {
     if (body.action === "addTask") return addTaskRow(body);
     if (body.action === "deleteTask") return deleteTaskRow(body);
     if (body.action === "addStaff") return addStaff(body);
+    if (body.action === "containerSave") return containerSave(body);
+    if (body.action === "containerDelete") return containerDelete(body);
+    if (body.action === "containerApplyPending") return containerApplyPending(body);
     var issueId = sanitizeId(body.issueId || body.id || "");
     if (!issueId) throw new Error("Missing issueId");
     if (!body.audioBase64) throw new Error("Missing audioBase64");
@@ -1462,4 +1469,548 @@ function addStaff(body) {
   } catch (err) { /* log optional */ }
   SpreadsheetApp.flush();
   return json({ ok: true, name: name, tabs: results });
+}
+
+// ---- Containers (admin) ------------------------------------------------------
+// Tab "Containers" in the rota sheet. One row per incoming container:
+// ID, Container ref/name, Supplier/notes, Arrival date, Arrival time (UK), Crew start time (UK),
+// Status (Expected/Arrived/Cancelled), Added by, Updated, Applied tab, Applied day, Planning set,
+// Unloading set, Flags. Columns J-N record what the feature wrote, so only its own delivery cells
+// are cleared later.
+// GET  ?action=containers&callback=cb -> {ok:true, containers:1, rows:[...]}
+// POST {action:"containerSave", admin, auth, id|null, ref, notes, date, time, crewStart, status, dryRun}
+// POST {action:"containerDelete", admin, auth, id, dryRun}   (marks Cancelled and clears its delivery cells)
+// POST {action:"containerApplyPending", admin, auth, dryRun} (apply containers whose week tab now exists)
+// When a container is added or moved into a week that has a tab, that day's existing F2&F3
+// "Delivery planning" and "Delivery unloading" rows are filled (Roger plans; Roger, Vasu, Tharsan,
+// Nanthu and Ram unload), skipping anyone off, on leave or on holiday, and anyone who would go over
+// 3 tasks. PER PERSON and the week banner note are kept in line. Conflicts are returned and stored.
+var CONTAINERS_VERSION = 1;
+var CONTAINERS_TAB = "Containers";
+var CT_HEADERS = ["ID", "Container ref/name", "Supplier/notes", "Arrival date", "Arrival time (UK)", "Crew start time (UK)", "Status", "Added by", "Updated", "Applied tab", "Applied day", "Planning set", "Unloading set", "Flags"];
+var CT_CREW = ["Roger", "Vasu", "Tharsan", "Nanthu", "Ram"];
+var CT_PLANNERS = ["Roger", "Nanthu"];
+var CT_DAY_NAMES = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+
+function ctSheet(book, create) {
+  var sheet = book.getSheetByName(CONTAINERS_TAB);
+  if (!sheet && create) {
+    sheet = book.insertSheet(CONTAINERS_TAB);
+    sheet.getRange(1, 1, 1, CT_HEADERS.length).setValues([CT_HEADERS]).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function ctTime(value) {
+  if (Object.prototype.toString.call(value) === "[object Date]") return Utilities.formatDate(value, "Europe/London", "HH:mm");
+  var text = String(value == null ? "" : value).trim();
+  var m = text.match(/^(\d{1,2})[:.](\d{2})/);
+  if (!m) return text;
+  return ("0" + m[1]).slice(-2) + ":" + m[2];
+}
+
+function ctRead(sheet) {
+  var out = [];
+  if (!sheet) return out;
+  var last = sheet.getLastRow();
+  if (last < 2) return out;
+  var values = sheet.getRange(1, 1, last, CT_HEADERS.length).getValues();
+  for (var r = 1; r < values.length; r++) {
+    var id = String(values[r][0] || "").trim();
+    var date = olIso(values[r][3]);
+    if (!id && !date) continue;
+    out.push({
+      row: r + 1, id: id, ref: String(values[r][1] || "").trim(), notes: String(values[r][2] || "").trim(),
+      date: date, time: ctTime(values[r][4]), crewStart: ctTime(values[r][5]),
+      status: String(values[r][6] || "Expected").trim() || "Expected",
+      addedBy: String(values[r][7] || "").trim(), updated: String(values[r][8] || "").trim(),
+      appliedTab: String(values[r][9] || "").trim(), appliedDay: String(values[r][10] || "").trim(),
+      planningSet: String(values[r][11] || "").trim(), unloadingSet: String(values[r][12] || "").trim(),
+      flags: String(values[r][13] || "").trim(),
+    });
+  }
+  return out;
+}
+
+function ctPublic(c) {
+  return { id: c.id, ref: c.ref, notes: c.notes, date: c.date, time: c.time, crewStart: c.crewStart, status: c.status,
+    addedBy: c.addedBy, updated: c.updated, appliedTab: c.appliedTab, appliedDay: c.appliedDay, flags: c.flags };
+}
+
+function containersPayload() {
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  return { ok: true, containers: CONTAINERS_VERSION, rows: ctRead(ctSheet(book, false)).map(ctPublic) };
+}
+
+function ctNextId(list) {
+  var max = 0;
+  list.forEach(function (c) { var m = String(c.id).match(/^C(\d+)$/); if (m) max = Math.max(max, Number(m[1])); });
+  return "C" + (max + 1);
+}
+
+function ctFindTab(book, iso) {
+  var found = null;
+  book.getSheets().forEach(function (s) {
+    var range = olWeekRange(s.getName());
+    if (range && iso >= range.start && iso <= range.end) found = s;
+  });
+  return found;
+}
+
+function ctJoinNames(names) {
+  if (names.length <= 1) return names.join("");
+  if (names.length === 2) return names[0] + " and " + names[1];
+  return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
+
+function ctNormCell(text) {
+  return rotaSplitNames(text).map(function (n) { return n.toLowerCase(); }).sort().join(",");
+}
+
+// Layout of one week tab: delivery rows, day columns, holidays, PER PERSON rows.
+function ctWeekInfo(sheet) {
+  var values = sheet.getDataRange().getDisplayValues();
+  var info = { values: values, plan: null, unload: null, dayCols: {}, pRows: {}, pCols: {}, pStart: -1, holiday: {} };
+  var section = "";
+  var header = null;
+  for (var r = 0; r < values.length; r++) {
+    var kind = rotaSection(values[r][0]);
+    if (kind) { section = kind; header = null; if (kind === "person") info.pStart = r; continue; }
+    if (section === "f2" && /^task\s*\/\s*role$/i.test(String(values[r][0]).trim())) {
+      header = {};
+      for (var c = 1; c < values[r].length; c++) { var k = rotaDayKey(values[r][c]); if (k) header[k] = c; }
+      info.dayCols = header;
+      continue;
+    }
+    if (section === "f2" && header) {
+      var t = rotaNorm(values[r][0]);
+      if (/^delivery planning/.test(t) && !info.plan) info.plan = r;
+      if (/^delivery unloading/.test(t) && !info.unload) info.unload = r;
+    }
+  }
+  if (info.pStart >= 0) {
+    var ph = -1;
+    for (var q = info.pStart + 1; q < values.length; q++) if (/^name$/i.test(String(values[q][0]).trim())) { ph = q; break; }
+    if (ph >= 0) {
+      for (var pc = 1; pc < values[ph].length; pc++) { var pk = rotaDayKey(values[ph][pc]); if (pk) info.pCols[pk] = pc; }
+      for (var pr = ph + 1; pr < values.length; pr++) { var pn = rotaName(values[pr][0]); if (pn) info.pRows[pn.toLowerCase()] = pr; }
+    }
+  }
+  // Holiday day: every non-empty grid cell that day says holiday.
+  var seen = {}, nonHoliday = {};
+  section = ""; header = null;
+  for (var r2 = 0; r2 < values.length; r2++) {
+    var kind2 = rotaSection(values[r2][0]);
+    if (kind2) { section = kind2; header = null; continue; }
+    if (section !== "u3" && section !== "f2") continue;
+    if (/^task\s*\/\s*role$/i.test(String(values[r2][0]).trim())) {
+      header = {};
+      for (var c2 = 1; c2 < values[r2].length; c2++) { var k2 = rotaDayKey(values[r2][c2]); if (k2) header[k2] = c2; }
+      continue;
+    }
+    if (!header) continue;
+    for (var d in header) {
+      var cell = String(values[r2][header[d]] || "").trim();
+      if (!cell) continue;
+      seen[d] = true;
+      if (!/^holiday/i.test(cell)) nonHoliday[d] = true;
+    }
+  }
+  for (var dd in seen) info.holiday[dd] = !nonHoliday[dd];
+  return info;
+}
+
+function ctUnavailable(info, ol, name, iso, dayKey) {
+  if (dayKey === "sat") return "Saturday off";
+  if (info.holiday[dayKey]) return "holiday";
+  if (olLeaveOn(ol, name, iso)) return "on leave";
+  var offs = olWeeklyOn(ol, name, iso);
+  if (offs && offs.indexOf(dayKey) >= 0) return "weekly off";
+  var pr = info.pRows[name.toLowerCase()];
+  var col = info.pCols[dayKey];
+  if (pr != null && col != null) {
+    var cell = String(info.values[pr][col] || "").trim();
+    if (/^(off|leave|holiday.*)$/i.test(cell)) return /leave/i.test(cell) ? "on leave" : /holiday/i.test(cell) ? "holiday" : "OFF";
+  }
+  return "";
+}
+
+// Tasks a person has that day, from PER PERSON plus grid cells, not counting the delivery lines
+// being replaced. Suresh's fixed morning count is not counted (same rule as the page).
+function ctTaskCount(info, name, dayKey, ignoreDelivery) {
+  var lines = [];
+  var pr = info.pRows[name.toLowerCase()];
+  var col = info.pCols[dayKey];
+  if (pr != null && col != null) lines = rotaLines(info.values[pr][col]);
+  var count = 0;
+  lines.forEach(function (l) {
+    if (/minus\/doubt stock count/i.test(l)) return;
+    if (ignoreDelivery && /delivery (planning|unloading)/i.test(l)) return;
+    count++;
+  });
+  var grid = olGridTasks(info.values)[name.toLowerCase() + "|" + dayKey] || [];
+  grid.forEach(function (g) {
+    if (/minus\/doubt stock count/i.test(g.task)) return;
+    if (ignoreDelivery && /delivery (planning|unloading)/i.test(g.task)) return;
+    var already = lines.some(function (l) { return rotaLineMatchesTask(l, g.site === "Unit 3" ? "u3" : "f2", g.task); });
+    if (!already) count++;
+  });
+  return { count: count, lines: lines, grid: grid };
+}
+
+function ctSetPersonLine(sheet, info, name, dayKey, task, add, changes) {
+  var pr = info.pRows[name.toLowerCase()];
+  var col = info.pCols[dayKey];
+  if (pr == null || col == null) return;
+  var before = String(info.values[pr][col] || "");
+  var lines = rotaLines(before);
+  var has = lines.some(function (l) { return rotaLineMatchesTask(l, "f2", task); });
+  var after;
+  if (add) {
+    if (has) return;
+    if (/^(off|leave|holiday.*)$/i.test(before.trim())) return;
+    lines.push(rotaDefaultLine("f2", task));
+    after = lines.join("\n");
+  } else {
+    if (!has) return;
+    after = lines.filter(function (l) { return !rotaLineMatchesTask(l, "f2", task); }).join("\n");
+  }
+  info.values[pr][col] = after;
+  changes.push({ person: name, day: CT_DAY_NAMES[dayKey], task: task, before: before, after: after });
+  sheet.getRange(pr + 1, col + 1).setValue(after);
+}
+
+// Clear the delivery cells this container wrote on its applied day (only if unchanged since).
+function ctClearApplied(book, c, changes, flags) {
+  if (!c.appliedTab || !c.appliedDay) return;
+  var sheet = book.getSheetByName(c.appliedTab);
+  if (!sheet) return;
+  var info = ctWeekInfo(sheet);
+  var col = info.dayCols[c.appliedDay];
+  if (col == null) return;
+  [["plan", "Delivery planning", c.planningSet], ["unload", "Delivery unloading", c.unloadingSet]].forEach(function (x) {
+    var row = info[x[0]];
+    var written = x[2];
+    if (row == null || !written) return;
+    var current = String(info.values[row][col] || "").trim();
+    if (ctNormCell(current) !== ctNormCell(written)) {
+      if (current) flags.push(c.appliedTab + ": " + x[1] + " " + CT_DAY_NAMES[c.appliedDay] + " was changed by hand since (now \"" + current + "\"), so it was left as it is.");
+      return;
+    }
+    rotaSplitNames(written).forEach(function (n) { ctSetPersonLine(sheet, info, n, c.appliedDay, x[1], false, changes); });
+    changes.push({ tab: c.appliedTab, cell: x[1] + " " + CT_DAY_NAMES[c.appliedDay], before: current, after: "" });
+    info.values[row][col] = "";
+    sheet.getRange(row + 1, col + 1).setValue("");
+  });
+  ctUpdateBanner(book, sheet);
+}
+
+function ctApply(book, c, ol, changes, flags) {
+  var result = { appliedTab: "", appliedDay: "", planningSet: "", unloadingSet: "" };
+  if (/^cancelled$/i.test(c.status)) return result;
+  var sheet = ctFindTab(book, c.date);
+  if (!sheet) { flags.push("No week tab yet for " + ctDayLabel(c.date) + ". The container stays in the Containers tab until that week is drafted."); return result; }
+  var todayIso = Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd");
+  var range = olWeekRange(sheet.getName());
+  if (range.end < todayIso) { flags.push("Week " + sheet.getName() + " has ended; its tasks were not changed."); return result; }
+  var dayKey = olDayKey(c.date);
+  var info = ctWeekInfo(sheet);
+  if (!info.plan && !info.unload) { flags.push(sheet.getName() + " has no Delivery planning or Delivery unloading row at F2&F3. No task row was added."); return result; }
+  if (!info.plan) flags.push(sheet.getName() + " has no Delivery planning row at F2&F3.");
+  if (!info.unload) flags.push(sheet.getName() + " has no Delivery unloading row at F2&F3.");
+  var col = info.dayCols[dayKey];
+  if (dayKey === "sat") { flags.push(ctDayLabel(c.date) + " is a Saturday (off for everyone). No delivery tasks were added."); return result; }
+  if (col == null) { flags.push(sheet.getName() + " has no column for " + ctDayLabel(c.date) + "."); return result; }
+  if (info.holiday[dayKey]) { flags.push(ctDayLabel(c.date) + " is " + (dayKey === "sat" ? "a Saturday" : "a holiday") + " (LEDSone off). No delivery tasks were added."); return result; }
+  var label = ctDayLabel(c.date);
+
+  // Planning
+  var planners = [];
+  if (info.plan) {
+    var cur = String(info.values[info.plan][col] || "").trim();
+    if (cur && !/^holiday/i.test(cur)) {
+      planners = rotaSplitNames(cur);
+      flags.push(label + ": Delivery planning already has " + cur + "; left as it is.");
+    } else {
+      for (var i = 0; i < CT_PLANNERS.length && !planners.length; i++) {
+        var p = CT_PLANNERS[i];
+        var why = ctUnavailable(info, ol, p, c.date, dayKey);
+        if (why) { flags.push(label + ": " + p + " not planned (" + why + ")."); continue; }
+        var tc = ctTaskCount(info, p, dayKey, true);
+        if (tc.count + 1 > 3) { flags.push(label + ": " + p + " not planned (would have " + (tc.count + 1) + " tasks)."); continue; }
+        planners = [p];
+      }
+      if (!planners.length) flags.push("⚠ " + label + ": nobody available for Delivery planning.");
+    }
+  }
+  // Unloading crew
+  var crew = [];
+  var unloadCur = info.unload ? String(info.values[info.unload][col] || "").trim() : "";
+  var keepUnload = Boolean(unloadCur && !/^holiday/i.test(unloadCur));
+  if (keepUnload) {
+    crew = rotaSplitNames(unloadCur);
+    flags.push(label + ": Delivery unloading already has " + unloadCur + "; left as it is.");
+  } else if (info.unload) {
+    CT_CREW.forEach(function (n) {
+      var why = ctUnavailable(info, ol, n, c.date, dayKey);
+      if (why) { if (n !== "Ram") flags.push(label + ": " + n + " not unloading (" + why + ")."); return; }
+      var tc = ctTaskCount(info, n, dayKey, true);
+      var extra = planners.indexOf(n) >= 0 ? 1 : 0;
+      if (tc.count + extra + 1 > 3) { flags.push(label + ": " + n + " not unloading (would have " + (tc.count + extra + 1) + " tasks)."); return; }
+      crew.push(n);
+    });
+    if (!crew.length) flags.push("⚠ " + label + ": nobody available for Delivery unloading.");
+  }
+  // Overlap flags: crew who also pack or have other F2&F3 work that day.
+  var seenFlag = {};
+  crew.concat(planners).forEach(function (n) {
+    if (seenFlag[n]) return;
+    seenFlag[n] = true;
+    var tc = ctTaskCount(info, n, dayKey, true);
+    var packing = tc.grid.some(function (g) { return g.site === "F2&F3" && /^packing$/i.test(g.task.trim()); }) || tc.lines.some(function (l) { return /^f2f3\s+packing$/i.test(l.trim()); });
+    if (packing) flags.push("⚠ " + n + " is on Packing on " + label + " and also on container " + (crew.indexOf(n) >= 0 ? "unloading" : "planning") + ".");
+  });
+
+  if (info.plan && planners.length && !(String(info.values[info.plan][col] || "").trim() && !/^holiday/i.test(String(info.values[info.plan][col] || "").trim()))) {
+    var before = String(info.values[info.plan][col] || "").trim();
+    var text = ctJoinNames(planners);
+    sheet.getRange(info.plan + 1, col + 1).setValue(text);
+    info.values[info.plan][col] = text;
+    changes.push({ tab: sheet.getName(), cell: "Delivery planning " + CT_DAY_NAMES[dayKey], before: before, after: text });
+    planners.forEach(function (n) { ctSetPersonLine(sheet, info, n, dayKey, "Delivery planning", true, changes); });
+    result.planningSet = text;
+  } else if (info.plan && planners.length) {
+    result.planningSet = "";
+  }
+  if (info.unload && crew.length && !keepUnload) {
+    var beforeU = String(info.values[info.unload][col] || "").trim();
+    var textU = ctJoinNames(crew);
+    sheet.getRange(info.unload + 1, col + 1).setValue(textU);
+    info.values[info.unload][col] = textU;
+    changes.push({ tab: sheet.getName(), cell: "Delivery unloading " + CT_DAY_NAMES[dayKey], before: beforeU, after: textU });
+    crew.forEach(function (n) { ctSetPersonLine(sheet, info, n, dayKey, "Delivery unloading", true, changes); });
+    result.unloadingSet = textU;
+  }
+  result.appliedTab = sheet.getName();
+  result.appliedDay = dayKey;
+  ctUpdateBanner(book, sheet);
+  return result;
+}
+
+function ctDayLabel(iso) {
+  return CT_DAY_NAMES[olDayKey(iso)] + " " + olShortDate(iso);
+}
+
+function ctBannerText(c) {
+  var s = "Container delivery " + ctDayLabel(c.date);
+  var bits = [];
+  if (c.time) {
+    var end = ctAddMinutes(c.time, 180);
+    bits.push("unloading " + c.time + "–" + end + " UK (F2&F3)");
+  }
+  if (c.crewStart) bits.push("delivery crew start work at F2&F3 at " + c.crewStart + " UK");
+  return bits.length ? s + ": " + bits.join("; ") + "." : s + ".";
+}
+
+function ctAddMinutes(hhmm, mins) {
+  var m = String(hhmm).match(/^(\d{2}):(\d{2})$/);
+  if (!m) return "";
+  var t = Number(m[1]) * 60 + Number(m[2]) + mins;
+  return ("0" + Math.floor(t / 60)).slice(-2) + ":" + ("0" + (t % 60)).slice(-2);
+}
+
+// Replace the container sentences in row 1 column B, keeping the other notes.
+function ctUpdateBanner(book, sheet) {
+  var range = olWeekRange(sheet.getName());
+  if (!range) return;
+  var list = ctRead(ctSheet(book, false)).filter(function (c) {
+    return !/^cancelled$/i.test(c.status) && c.date >= range.start && c.date <= range.end;
+  }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  var note = String(sheet.getRange(1, 2).getDisplayValue() || "");
+  var parts = note.split(/(?<=\.)\s+/).filter(function (p) { return p.trim() && !/^container delivery\b/i.test(p.trim()) && !/^no container\b/i.test(p.trim()); });
+  var text;
+  if (!list.length) text = ["No container this week."].concat(parts).join(" ");
+  else if (list.length === 1) text = [ctBannerText(list[0])].concat(parts).join(" ");
+  else {
+    var days = list.map(function (c) { return ctDayLabel(c.date); });
+    var joined = days.length === 2 ? days.join(" & ") : days.join(", ");
+    var same = list.every(function (c) { return c.time === list[0].time && c.crewStart === list[0].crewStart; });
+    var head = "Container delivery " + joined;
+    if (same && list[0].time) {
+      head += ": unloading " + list[0].time + "–" + ctAddMinutes(list[0].time, 180) + " UK (F2&F3)";
+      if (list[0].crewStart) head += "; delivery crew start work at F2&F3 at " + list[0].crewStart + " UK";
+    }
+    text = [head + "."].concat(parts).join(" ");
+  }
+  if (text !== note) sheet.getRange(1, 2).setValue(text);
+}
+
+function ctWriteRow(sheet, row, c) {
+  sheet.getRange(row, 1, 1, CT_HEADERS.length).setNumberFormat("@");
+  sheet.getRange(row, 1, 1, CT_HEADERS.length).setValues([[c.id, c.ref, c.notes, c.date, c.time, c.crewStart, c.status, c.addedBy, c.updated, c.appliedTab, c.appliedDay, c.planningSet, c.unloadingSet, c.flags]]);
+}
+
+function ctDescribe(c) {
+  return (c.ref || c.id) + ": " + ctDayLabel(c.date) + (c.time ? " " + c.time : "") + (c.crewStart ? ", crew start " + c.crewStart : "") + ", " + c.status + (c.notes ? " (" + c.notes + ")" : "");
+}
+
+function ctLog(book, admin, what, before, after, changes, flags) {
+  try {
+    var log = book.getSheetByName(ROTA_EDIT_LOG);
+    var pp = changes.filter(function (x) { return x.person; }).map(function (x) { return x.person + " " + x.day + " " + x.task + " " + JSON.stringify(x.before) + " -> " + JSON.stringify(x.after); }).join(" | ");
+    var cells = changes.filter(function (x) { return x.cell; }).map(function (x) { return x.tab + " " + x.cell + " " + JSON.stringify(x.before) + " -> " + JSON.stringify(x.after); }).join(" | ");
+    var detail = [cells, pp].filter(Boolean).join(" || ");
+    if (flags.length) detail += (detail ? " || " : "") + "Flags: " + flags.join("; ");
+    log.appendRow([Utilities.formatDate(new Date(), "Europe/London", "yyyy-MM-dd HH:mm"), admin, CONTAINERS_TAB, "Containers", what, "", before, after, detail]);
+  } catch (err) { /* log optional */ }
+}
+
+function ctValidTime(t) {
+  return t === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+}
+
+function containerSave(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change containers." });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var sheet = ctSheet(book, true);
+  var list = ctRead(sheet);
+  var id = String(body.id || "").trim();
+  var existing = null;
+  if (id) {
+    existing = list.filter(function (c) { return c.id === id; })[0] || null;
+    if (!existing) return json({ ok: false, error: "Container not found." });
+  }
+  var date = olIso(body.date);
+  if (!olValidIso(date)) return json({ ok: false, error: "Choose a valid arrival date." });
+  var time = ctTime(body.time);
+  var crew = ctTime(body.crewStart);
+  if (!ctValidTime(time) || !ctValidTime(crew)) return json({ ok: false, error: "Use times like 11:00." });
+  var status = String(body.status || "Expected").trim();
+  if (["Expected", "Arrived", "Cancelled"].indexOf(status) < 0) status = "Expected";
+  var ref = String(body.ref || "").trim().slice(0, 80) || ("Container " + ctDayLabel(date));
+  var notes = String(body.notes || "").trim().slice(0, 200);
+  var dryRun = Boolean(body.dryRun);
+  var dup = list.filter(function (c) { return c.date === date && c.id !== id && !/^cancelled$/i.test(c.status); })[0];
+  if (dup) return json({ ok: false, error: "There is already a container on " + ctDayLabel(date) + " (" + dup.ref + ")." });
+  var ol = olRead(olSheet(book, false));
+  var changes = [];
+  var flags = [];
+  var c = { id: existing ? existing.id : ctNextId(list), ref: ref, notes: notes, date: date, time: time, crewStart: crew, status: status,
+    addedBy: existing ? existing.addedBy : admin, updated: olStamp(), appliedTab: "", appliedDay: "", planningSet: "", unloadingSet: "", flags: "" };
+  if (dryRun) return json({ ok: true, dryRun: true, container: ctPublic(c) });
+  if (existing && existing.appliedTab) ctClearApplied(book, existing, changes, flags);
+  var res = ctApply(book, c, ol, changes, flags);
+  c.appliedTab = res.appliedTab; c.appliedDay = res.appliedDay; c.planningSet = res.planningSet; c.unloadingSet = res.unloadingSet;
+  c.flags = flags.join("\n");
+  var row = existing ? existing.row : Math.max(sheet.getLastRow() + 1, 2);
+  ctWriteRow(sheet, row, c);
+  SpreadsheetApp.flush();
+  // Banner again after the row is written (ctApply ran before the new row existed).
+  if (c.appliedTab && book.getSheetByName(c.appliedTab)) ctUpdateBanner(book, book.getSheetByName(c.appliedTab));
+  if (existing && existing.appliedTab && existing.appliedTab !== c.appliedTab && book.getSheetByName(existing.appliedTab)) ctUpdateBanner(book, book.getSheetByName(existing.appliedTab));
+  ctLog(book, admin, existing ? "Container changed" : "Container added", existing ? ctDescribe(existing) : "", ctDescribe(c), changes, flags);
+  SpreadsheetApp.flush();
+  return json({ ok: true, container: ctPublic(c), changes: changes, flags: flags, rows: ctRead(sheet).map(ctPublic) });
+}
+
+function containerDelete(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change containers." });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var sheet = ctSheet(book, false);
+  var list = ctRead(sheet);
+  var id = String(body.id || "").trim();
+  var existing = list.filter(function (c) { return c.id === id; })[0];
+  if (!existing) return json({ ok: false, error: "Container not found." });
+  if (body.dryRun) return json({ ok: true, dryRun: true });
+  var changes = [];
+  var flags = [];
+  if (existing.appliedTab) ctClearApplied(book, existing, changes, flags);
+  var c = {};
+  for (var k in existing) c[k] = existing[k];
+  c.status = "Cancelled";
+  c.updated = olStamp();
+  c.appliedTab = ""; c.appliedDay = ""; c.planningSet = ""; c.unloadingSet = "";
+  c.flags = flags.join("\n");
+  ctWriteRow(sheet, existing.row, c);
+  SpreadsheetApp.flush();
+  if (existing.appliedTab && book.getSheetByName(existing.appliedTab)) ctUpdateBanner(book, book.getSheetByName(existing.appliedTab));
+  ctLog(book, admin, "Container cancelled", ctDescribe(existing), ctDescribe(c), changes, flags);
+  SpreadsheetApp.flush();
+  return json({ ok: true, container: ctPublic(c), changes: changes, flags: flags, rows: ctRead(sheet).map(ctPublic) });
+}
+
+// Apply containers that were saved before their week tab existed.
+function containerApplyPending(body) {
+  var admin = String(body.admin || "").trim();
+  if (!rotaAdminOk(admin, body.auth)) return json({ ok: false, error: "Only admins can change containers." });
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var sheet = ctSheet(book, false);
+  var ol = olRead(olSheet(book, false));
+  var done = [];
+  ctRead(sheet).forEach(function (c) {
+    if (/^cancelled$/i.test(c.status) || c.appliedTab) return;
+    if (!ctFindTab(book, c.date)) return;
+    if (body.dryRun) { done.push(c.id); return; }
+    var changes = [];
+    var flags = [];
+    var res = ctApply(book, c, ol, changes, flags);
+    c.appliedTab = res.appliedTab; c.appliedDay = res.appliedDay; c.planningSet = res.planningSet; c.unloadingSet = res.unloadingSet;
+    c.flags = flags.join("\n");
+    c.updated = olStamp();
+    ctWriteRow(sheet, c.row, c);
+    SpreadsheetApp.flush();
+    if (c.appliedTab && book.getSheetByName(c.appliedTab)) ctUpdateBanner(book, book.getSheetByName(c.appliedTab));
+    ctLog(book, admin, "Container applied to new week", "", ctDescribe(c), changes, flags);
+    done.push(c.id);
+  });
+  return json({ ok: true, applied: done, rows: ctRead(sheet).map(ctPublic) });
+}
+
+// ---- Edit history (admin) ----------------------------------------------------
+// GET ?action=editHistory&admin=..&auth=..&callback=cb -> {ok:true, editHistory:1, rows:[...]} newest first.
+// auth is the same derived token the save actions use (not the password). PINs, hashes and passwords
+// are stripped from every field.
+var EDIT_HISTORY_VERSION = 1;
+
+function ehClean(text) {
+  var s = String(text == null ? "" : text);
+  s = s.replace(/\b(pin|password|passcode|hash|salt)\b\s*[:=]\s*\S+/gi, "$1: [hidden]");
+  s = s.replace(/\b[0-9a-f]{16,}\b/gi, "[hidden]");
+  return s;
+}
+
+function ehType(tab, site, task) {
+  var t = String(task || "");
+  if (/^Add task/i.test(t)) return "Add task";
+  if (/^Delete task/i.test(t)) return "Delete task";
+  if (tab === CONTAINERS_TAB) return "Containers";
+  if (tab === "Staff offs & leave") return /leave/i.test(t) ? "Leave" : "Weekly off";
+  if (tab === "Staff" || /^Add staff/i.test(site)) return "Add staff";
+  if (/helper/i.test(t)) return "Rota change";
+  return "Name edit";
+}
+
+function editHistoryPayload(params) {
+  var admin = String(params.admin || "").trim();
+  if (!rotaAdminOk(admin, params.auth)) return { ok: false, error: "Only admins can see the edit history." };
+  var book = SpreadsheetApp.openById(ROTA_SHEET_ID);
+  var log = book.getSheetByName(ROTA_EDIT_LOG);
+  var rows = [];
+  if (log && log.getLastRow() > 1) {
+    var values = log.getRange(2, 1, log.getLastRow() - 1, 9).getValues();
+    var tz = book.getSpreadsheetTimeZone();
+    values.forEach(function (v, i) {
+      var when = v[0];
+      var stamp = Object.prototype.toString.call(when) === "[object Date]" ? Utilities.formatDate(when, tz, "yyyy-MM-dd HH:mm") : String(when || "").trim();
+      if (!v[1] && !v[2] && !v[4]) return;
+      rows.push({
+        row: i + 2, when: stamp, who: ehClean(v[1]), week: ehClean(v[2]), site: ehClean(v[3]), task: ehClean(v[4]), day: ehClean(v[5]),
+        before: ehClean(v[6]), after: ehClean(v[7]), details: ehClean(v[8]), type: ehType(String(v[2] || "").trim(), String(v[3] || ""), String(v[4] || "")),
+      });
+    });
+  }
+  rows.reverse();
+  return { ok: true, editHistory: EDIT_HISTORY_VERSION, rows: rows };
 }
