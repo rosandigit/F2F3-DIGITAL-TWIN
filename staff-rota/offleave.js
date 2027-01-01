@@ -2,8 +2,8 @@
 // and leave. This module reads it, applies it to the loaded weeks for display, and (admins only)
 // shows the "Staff off & leave" editor. Saves go through the Apps Script web app (action "offLeaveSave").
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=addstaff1";
-import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=addstaff1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=olfix1";
+import { parseCsv, canonicalName, splitNames, wholeDayHoliday } from "./parser.js?v=olfix1";
 
 export const OFF_LEAVE_TAB = "Staff offs & leave";
 export const OFF_LEAVE_ADMINS = ["Manoranjani", "Nanthini", "Tharsini"];
@@ -100,7 +100,7 @@ export function setOffLeaveData(next) {
 }
 
 export async function loadOffLeave() {
-  const url = "https://docs.google.com/spreadsheets/d/" + SHEET_ID + "/gviz/tq?tqx=out:csv&sheet=" + encodeURIComponent(OFF_LEAVE_TAB) + "&t=" + Date.now();
+  const url = "https://docs.google.com/spreadsheets/d/" + SHEET_ID + "/gviz/tq?tqx=out:csv&headers=0&sheet=" + encodeURIComponent(OFF_LEAVE_TAB) + "&t=" + Date.now();
   try {
     const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) return data;

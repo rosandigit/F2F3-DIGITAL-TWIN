@@ -2,10 +2,10 @@
 // Saves go to the task sheet through the Apps Script web app (actions "addTask" / "deleteTask"),
 // which checks on the server that the editor is an admin (Manoranjani, Nanthini, Tharsini).
 import { SHEET_ID, ISSUES_AUDIO_URL } from "./config.js?v=audio";
-import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=addstaff1";
-import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=addstaff1";
-import { canEditRota, editWarnings } from "./edit.js?v=addstaff1";
-import { applyOffLeaveToWeek } from "./offleave.js?v=addstaff1";
+import { LOGIN_ACCOUNTS, sha256Hex, findAccount, storedAdminPassword, rememberAdminPassword, forgetAdminPassword, extraStaffNames } from "./login.js?v=olfix1";
+import { parseCsv, parseWeek, sheetLooksLikeWeek, candidateWeeks, londonTodayIso, wholeDayHoliday, daysWithSaturday, weekDays, weekButtonLabel } from "./parser.js?v=olfix1";
+import { canEditRota, editWarnings } from "./edit.js?v=olfix1";
+import { applyOffLeaveToWeek } from "./offleave.js?v=olfix1";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const MARK = "\u200B";
